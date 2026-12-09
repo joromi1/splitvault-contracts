@@ -1,5 +1,169 @@
 # Drips Wave Backlog
 
-All 100 remaining drafts (retained drafts from Issue 004 through Issue 100, and additional drafts Issue 101 through Issue 150) have been successfully audited, verified against the SplitVault codebase, and published to GitHub Issues (#51 through #150).
+## Publication history
 
-No unpublished drafts remain in this backlog.
+> All 100 remaining drafts (retained drafts from Issue 004 through Issue 100, and additional drafts Issue 101 through Issue 150) have been successfully audited, verified against the SplitVault codebase, and published to GitHub Issues (#51 through #150).
+>
+> No unpublished drafts remain in this backlog.
+
+## Local drafts
+
+The draft numbers continue the publication history above. GitHub assigns its own issue numbers.
+
+No unpublished drafts remain from this batch.
+
+## Verified GitHub publication
+
+| Local draft | GitHub issue | Title |
+|---:|---|---|
+| 151 | [#333](https://github.com/joromi1/splitvault-contracts/issues/333) | Validate fee tiers in release builds |
+| 152 | [#334](https://github.com/joromi1/splitvault-contracts/issues/334) | Keep deposit accounting intact when reopening a payment channel |
+| 153 | [#335](https://github.com/joromi1/splitvault-contracts/issues/335) | Expose a payment channel balance and deposit view |
+| 154 | [#336](https://github.com/joromi1/splitvault-contracts/issues/336) | Require a usable window for the global payer limit |
+| 155 | [#337](https://github.com/joromi1/splitvault-contracts/issues/337) | Audit Split admin proposals with the authenticated administrator |
+| 156 | [#338](https://github.com/joromi1/splitvault-contracts/issues/338) | Allow Split admins to cancel a pending primary-admin handover |
+| 157 | [#339](https://github.com/joromi1/splitvault-contracts/issues/339) | Reject negative recipient payout caps when creating invoices |
+| 158 | [#340](https://github.com/joromi1/splitvault-contracts/issues/340) | Expose the next unpaid instalment's amount and unlock ledger |
+| 159 | [#341](https://github.com/joromi1/splitvault-contracts/issues/341) | Validate the invoice before storing an instalment plan |
+| 160 | [#342](https://github.com/joromi1/splitvault-contracts/issues/342) | Reject out-of-range rebate rates at configuration time |
+| 161 | [#343](https://github.com/joromi1/splitvault-contracts/issues/343) | Provide a creator's accrued rebate balance |
+| 162 | [#344](https://github.com/joromi1/splitvault-contracts/issues/344) | Preserve independent creator and administrator pause reasons |
+| 163 | [#345](https://github.com/joromi1/splitvault-contracts/issues/345) | Expose whether a recipient share is locked |
+| 164 | [#346](https://github.com/joromi1/splitvault-contracts/issues/346) | Expose pending Split creator nominations to recipients |
+| 165 | [#347](https://github.com/joromi1/splitvault-contracts/issues/347) | Scope pending creator nominations to the active ownership period |
+| 166 | [#348](https://github.com/joromi1/splitvault-contracts/issues/348) | Expose the current required payment memo hash |
+| 167 | [#349](https://github.com/joromi1/splitvault-contracts/issues/349) | Allow creators to remove a required payment memo |
+| 168 | [#350](https://github.com/joromi1/splitvault-contracts/issues/350) | Expose the current invoice reminder timestamp |
+| 169 | [#351](https://github.com/joromi1/splitvault-contracts/issues/351) | Preserve full-width funded amounts in completion proof hashes |
+| 170 | [#352](https://github.com/joromi1/splitvault-contracts/issues/352) | Specify when completion-proof timestamps are sampled |
+| 171 | [#353](https://github.com/joromi1/splitvault-contracts/issues/353) | Keep settlement archive metadata read-only after finalization |
+| 172 | [#354](https://github.com/joromi1/splitvault-contracts/issues/354) | Share the implementation of the two Split dispute getters |
+| 173 | [#355](https://github.com/joromi1/splitvault-contracts/issues/355) | Describe Split role requirements for deadline extensions |
+| 174 | [#356](https://github.com/joromi1/splitvault-contracts/issues/356) | Verify invoice delegation does not cross invoice IDs |
+| 175 | [#357](https://github.com/joromi1/splitvault-contracts/issues/357) | Let clients inspect creator cooldown configuration and current expiry together |
+| 176 | [#358](https://github.com/joromi1/splitvault-contracts/issues/358) | Document how to select a per-invoice overfunding policy |
+| 177 | [#359](https://github.com/joromi1/splitvault-contracts/issues/359) | Describe the recipient-share lock and release lifecycle |
+| 178 | [#360](https://github.com/joromi1/splitvault-contracts/issues/360) | Show how recipient fallback balances are requested and claimed |
+| 179 | [#361](https://github.com/joromi1/splitvault-contracts/issues/361) | Explain Split admin multisig action confirmation and execution |
+| 180 | [#362](https://github.com/joromi1/splitvault-contracts/issues/362) | Document payer-specific disputes independently of arbiter disputes |
+| 181 | [#363](https://github.com/joromi1/splitvault-contracts/issues/363) | Describe Split commitment and reveal payment inputs |
+| 182 | [#364](https://github.com/joromi1/splitvault-contracts/issues/364) | Document direct recipient payout claims and their read model |
+| 183 | [#365](https://github.com/joromi1/splitvault-contracts/issues/365) | Document the split invoice phase state machine |
+| 186 | [#366](https://github.com/joromi1/splitvault-contracts/issues/366) | Verify mixed batch archival reports only completed transitions |
+| 187 | [#367](https://github.com/joromi1/splitvault-contracts/issues/367) | Prevent manual renewal from changing the status of a settled invoice |
+| 188 | [#368](https://github.com/joromi1/splitvault-contracts/issues/368) | Make renewed stage schedules agree with the successor total |
+| 189 | [#369](https://github.com/joromi1/splitvault-contracts/issues/369) | Expose the successor of a manually renewed invoice |
+| 190 | [#370](https://github.com/joromi1/splitvault-contracts/issues/370) | Expose the committed subscription cycle and limit |
+| 191 | [#371](https://github.com/joromi1/splitvault-contracts/issues/371) | Verify Split settlement reports the actual creator and amount to Dashboard |
+| 192 | [#372](https://github.com/joromi1/splitvault-contracts/issues/372) | Provide a supported way to detach the optional dashboard |
+| 193 | [#373](https://github.com/joromi1/splitvault-contracts/issues/373) | Expose the configured receipt factory independently of invoice receipts |
+| 195 | [#374](https://github.com/joromi1/splitvault-contracts/issues/374) | Measure expiry refunds on escrow invoices with repeated deposits by one payer |
+| 196 | [#375](https://github.com/joromi1/splitvault-contracts/issues/375) | Cover duplicate payer entries in one escrow refund batch |
+| 197 | [#376](https://github.com/joromi1/splitvault-contracts/issues/376) | Verify an escrow blacklist change leaves existing refund rights intact |
+| 198 | [#377](https://github.com/joromi1/splitvault-contracts/issues/377) | Cover simultaneous escrow liabilities in different token contracts |
+| 199 | [#378](https://github.com/joromi1/splitvault-contracts/issues/378) | Verify escrow release rejects a second settlement invocation |
+| 200 | [#379](https://github.com/joromi1/splitvault-contracts/issues/379) | Describe escrow deposit denomination for assets with different decimals |
+| 201 | [#380](https://github.com/joromi1/splitvault-contracts/issues/380) | Assert factory creator limits are isolated and enforced at the threshold |
+| 202 | [#381](https://github.com/joromi1/splitvault-contracts/issues/381) | Verify factory deployment with production Split initialization arguments |
+| 203 | [#382](https://github.com/joromi1/splitvault-contracts/issues/382) | Look up the deployed factory address from a recorded creator and salt |
+| 204 | [#383](https://github.com/joromi1/splitvault-contracts/issues/383) | Specify the versioned factory deployment event payload for indexers |
+| 205 | [#384](https://github.com/joromi1/splitvault-contracts/issues/384) | Verify factory WASM revocation leaves prior deployment records discoverable |
+| 206 | [#385](https://github.com/joromi1/splitvault-contracts/issues/385) | Verify registry deregistration reopens only the removed registration pair |
+| 207 | [#386](https://github.com/joromi1/splitvault-contracts/issues/386) | Describe why registry discovery is not a provenance attestation |
+| 208 | [#387](https://github.com/joromi1/splitvault-contracts/issues/387) | Check registry event topics against the creator-specific discovery model |
+| 209 | [#388](https://github.com/joromi1/splitvault-contracts/issues/388) | Verify dashboard administrator rotation changes effective write authority |
+| 210 | [#389](https://github.com/joromi1/splitvault-contracts/issues/389) | Verify dashboard aggregates remain isolated between separate dashboard instances |
+| 211 | [#390](https://github.com/joromi1/splitvault-contracts/issues/390) | Assert deployed dashboard counters reject overflow atomically |
+| 212 | [#391](https://github.com/joromi1/splitvault-contracts/issues/391) | Share validation and storage setup between dashboard producer enrollment entry points |
+| 213 | [#392](https://github.com/joromi1/splitvault-contracts/issues/392) | Document the input order contract for Split recipient-aligned vectors |
+| 214 | [#393](https://github.com/joromi1/splitvault-contracts/issues/393) | Keep the ratio denominator at its declared width during validation |
+| 215 | [#394](https://github.com/joromi1/splitvault-contracts/issues/394) | Make creator-raised and released volumes preserve token amount precision |
+| 216 | [#395](https://github.com/joromi1/splitvault-contracts/issues/395) | Validate custom subscription intervals before the first cycle |
+| 217 | [#396](https://github.com/joromi1/splitvault-contracts/issues/396) | Explain creation-relative automatic archival and manual archive behavior |
+| 218 | [#397](https://github.com/joromi1/splitvault-contracts/issues/397) | Assert valid fee fuzz cases settle and conserve token balances |
+| 219 | [#398](https://github.com/joromi1/splitvault-contracts/issues/398) | Exercise the actual fee-waiver branch in the fee fuzz target |
+| 220 | [#399](https://github.com/joromi1/splitvault-contracts/issues/399) | Parameterize shared fuzz funding amounts for controlled payer balance cases |
+| 221 | [#400](https://github.com/joromi1/splitvault-contracts/issues/400) | Drive payout conservation properties through the production allocation helper |
+| 222 | [#401](https://github.com/joromi1/splitvault-contracts/issues/401) | Exercise settlement idempotence through the generated Split client |
+| 223 | [#402](https://github.com/joromi1/splitvault-contracts/issues/402) | Use a reference balance for the funded-invoice property |
+| 225 | [#403](https://github.com/joromi1/splitvault-contracts/issues/403) | Expose effective global payment rate-limit configuration |
+| 226 | [#404](https://github.com/joromi1/splitvault-contracts/issues/404) | Expose the current sweep delay in ledger units |
+| 227 | [#405](https://github.com/joromi1/splitvault-contracts/issues/405) | Expose the current platform and creator volume milestone settings |
+| 228 | [#406](https://github.com/joromi1/splitvault-contracts/issues/406) | Expose current Split trusted-caller membership |
+| 229 | [#407](https://github.com/joromi1/splitvault-contracts/issues/407) | Emit trusted-caller events only for an effective membership change |
+| 230 | [#408](https://github.com/joromi1/splitvault-contracts/issues/408) | Expose address-level invoice creation pause exemptions |
+| 231 | [#409](https://github.com/joromi1/splitvault-contracts/issues/409) | Assert channel settlement clears balances and allows a fresh channel |
+| 232 | [#410](https://github.com/joromi1/splitvault-contracts/issues/410) | Check non-eligible claim attempts preserve fallback escrow accounting |
+| 233 | [#411](https://github.com/joromi1/splitvault-contracts/issues/411) | Verify invoice-level milestone reads after taking a settlement archive |
+| 234 | [#412](https://github.com/joromi1/splitvault-contracts/issues/412) | Allow a payer to withdraw a pending single-use invoice payment delegation |
+| 235 | [#413](https://github.com/joromi1/splitvault-contracts/issues/413) | Keep pay-delegate membership and allowance view on compatible storage types |
+| 236 | [#414](https://github.com/joromi1/splitvault-contracts/issues/414) | Pin release-tranche accumulator behavior when two tranches unlock together |
+| 237 | [#415](https://github.com/joromi1/splitvault-contracts/issues/415) | Add a fee-tier preflight view with the selected threshold |
+| 238 | [#416](https://github.com/joromi1/splitvault-contracts/issues/416) | Explain the units and aging of the time-weighted funding rate |
+| 239 | [#417](https://github.com/joromi1/splitvault-contracts/issues/417) | Document payment certificates as distinct from live payment proof queries |
+| 240 | [#418](https://github.com/joromi1/splitvault-contracts/issues/418) | Assert fee waiver policy remains independent across Split instances |
+| 241 | [#419](https://github.com/joromi1/splitvault-contracts/issues/419) | Verify Split refund accounting with unrelated live invoice liabilities |
+| 242 | [#420](https://github.com/joromi1/splitvault-contracts/issues/420) | Verify factory creator and salt keys preserve raw byte boundaries |
+| 244 | [#421](https://github.com/joromi1/splitvault-contracts/issues/421) | Verify invalid escrow invoice creation preserves the next invoice ID |
+| 245 | [#422](https://github.com/joromi1/splitvault-contracts/issues/422) | Reject escrow refund batches that exceed the invoice liability |
+| 247 | [#423](https://github.com/joromi1/splitvault-contracts/issues/423) | Verify rejected invoice batches roll back IDs and creation fees |
+| 248 | [#424](https://github.com/joromi1/splitvault-contracts/issues/424) | Report public contract ABI changes in pull request checks |
+| 249 | [#425](https://github.com/joromi1/splitvault-contracts/issues/425) | Give the storage key baseline an explicit ignore exception |
+| 250 | [#426](https://github.com/joromi1/splitvault-contracts/issues/426) | Keep the payout lock lookup and its storage identity in one helper |
+| 251 | [#427](https://github.com/joromi1/splitvault-contracts/issues/427) | Advance the Split payment root when an accepted payment is recorded |
+| 252 | [#428](https://github.com/joromi1/splitvault-contracts/issues/428) | Allow new Split invoices to declare a release approver |
+| 253 | [#429](https://github.com/joromi1/splitvault-contracts/issues/429) | Expose the current optional NFT gate for Split invoice creation |
+| 254 | [#430](https://github.com/joromi1/splitvault-contracts/issues/430) | Decode pre-version invoice records in the per-invoice migration entry point |
+| 255 | [#431](https://github.com/joromi1/splitvault-contracts/issues/431) | Reject repeated recipient addresses before saving ID-based invoice templates |
+| 256 | [#432](https://github.com/joromi1/splitvault-contracts/issues/432) | Reject payment windows that open after the invoice deadline |
+| 257 | [#433](https://github.com/joromi1/splitvault-contracts/issues/433) | Preserve refund preferences when compressing Split payment records |
+| 258 | [#434](https://github.com/joromi1/splitvault-contracts/issues/434) | Reconcile payer records when applying a partial Split refund |
+| 259 | [#435](https://github.com/joromi1/splitvault-contracts/issues/435) | Use one default minimum recipient count for Split creation and readback |
+| 260 | [#436](https://github.com/joromi1/splitvault-contracts/issues/436) | Expose current recipient whitelist membership on Split invoices |
+| 261 | [#437](https://github.com/joromi1/splitvault-contracts/issues/437) | Emit payer allowlist removal events only for affected addresses |
+| 262 | [#438](https://github.com/joromi1/splitvault-contracts/issues/438) | Read one payer's Split total without hydrating every payment shard |
+| 263 | [#439](https://github.com/joromi1/splitvault-contracts/issues/439) | Expose extended invoice state alongside the Split snapshot |
+| 264 | [#440](https://github.com/joromi1/splitvault-contracts/issues/440) | Specify the tie-breaking rule for equal Split auction bids |
+| 265 | [#441](https://github.com/joromi1/splitvault-contracts/issues/441) | Publish a terminal Split auction outcome for indexers |
+| 266 | [#442](https://github.com/joromi1/splitvault-contracts/issues/442) | List approved Factory WASM hashes for release operators |
+| 267 | [#443](https://github.com/joromi1/splitvault-contracts/issues/443) | Document the handoff from Factory deployment to Registry discovery |
+| 268 | [#444](https://github.com/joromi1/splitvault-contracts/issues/444) | Emit Registry pause events only when the pause state changes |
+| 269 | [#445](https://github.com/joromi1/splitvault-contracts/issues/445) | Validate the kind of address admitted as a Dashboard producer |
+| 270 | [#446](https://github.com/joromi1/splitvault-contracts/issues/446) | Expose Dashboard released and refunded amounts by funding asset |
+| 271 | [#447](https://github.com/joromi1/splitvault-contracts/issues/447) | Preserve submitted appeals when an escrow blacklist request is repeated |
+| 272 | [#448](https://github.com/joromi1/splitvault-contracts/issues/448) | Expose an escrow deposit quote for the exact remaining balance |
+| 273 | [#449](https://github.com/joromi1/splitvault-contracts/issues/449) | Clarify when explicit escrow release can settle retained state |
+| 274 | [#450](https://github.com/joromi1/splitvault-contracts/issues/450) | Validate embedded workflow shell scripts before jobs run |
+| 275 | [#451](https://github.com/joromi1/splitvault-contracts/issues/451) | Exercise successive accepted payments in the sequence fuzzer |
+| 276 | [#452](https://github.com/joromi1/splitvault-contracts/issues/452) | Exercise tiered recipient rules in the split arithmetic fuzzer |
+| 277 | [#453](https://github.com/joromi1/splitvault-contracts/issues/453) | Check the signed range after token decimal scaling |
+| 278 | [#454](https://github.com/joromi1/splitvault-contracts/issues/454) | Validate distinct invoice membership when creating Split groups |
+| 279 | [#455](https://github.com/joromi1/splitvault-contracts/issues/455) | Account for creator rebates in the asset used to collect the fee |
+| 280 | [#456](https://github.com/joromi1/splitvault-contracts/issues/456) | Provide a retention policy for superseded named invoice templates |
+| 281 | [#457](https://github.com/joromi1/splitvault-contracts/issues/457) | Preserve recipient-aligned payout settings when rebalancing an invoice |
+| 282 | [#458](https://github.com/joromi1/splitvault-contracts/issues/458) | Reject an invoice cosigner threshold without a signer list |
+| 283 | [#459](https://github.com/joromi1/splitvault-contracts/issues/459) | Apply the co-creator invariants during initial invoice creation |
+| 284 | [#460](https://github.com/joromi1/splitvault-contracts/issues/460) | Keep a cloned invoice's bonus allocation backed by its own deposit |
+| 285 | [#461](https://github.com/joromi1/splitvault-contracts/issues/461) | Document whether Split notification callbacks are required for settlement |
+| 286 | [#462](https://github.com/joromi1/splitvault-contracts/issues/462) | Return the declared error for a validated payment memo mismatch |
+| 287 | [#463](https://github.com/joromi1/splitvault-contracts/issues/463) | Expose the role stored for a Split administrator |
+| 288 | [#464](https://github.com/joromi1/splitvault-contracts/issues/464) | Expose effective ledger timeouts for the two Split dispute paths |
+| 289 | [#465](https://github.com/joromi1/splitvault-contracts/issues/465) | Explain when a pending escrow blacklist affects deposits |
+| 290 | [#466](https://github.com/joromi1/splitvault-contracts/issues/466) | Verify Registry administration handover with scoped signatures |
+| 291 | [#467](https://github.com/joromi1/splitvault-contracts/issues/467) | Verify Factory deploy requests use the creator's scoped authorization |
+| 292 | [#468](https://github.com/joromi1/splitvault-contracts/issues/468) | Preserve a usable Split administrator role configuration on updates |
+| 293 | [#469](https://github.com/joromi1/splitvault-contracts/issues/469) | Emit a configuration event when the Split protocol fee changes |
+| 294 | [#470](https://github.com/joromi1/splitvault-contracts/issues/470) | Return amounts and assets for recorded Split failed payouts |
+| 295 | [#471](https://github.com/joromi1/splitvault-contracts/issues/471) | Define payment handling after a payer completes an instalment plan |
+| 296 | [#472](https://github.com/joromi1/splitvault-contracts/issues/472) | Document byte encoding for Split release preconditions |
+
+### Drafts withdrawn after the final audit
+
+Findings were checked against [upstream `8a5551d`](https://github.com/joromi1/splitvault-contracts/tree/8a5551dfa298a465a8373ea839eb2a7fb7d6c3d8).
+
+- **Issue 184** — The payment-root getter has no corresponding writer at the audited revision. A rolling-root verification example in the draft would describe unavailable behavior. Superseded by draft 251.
+- **Issue 185** — The standard invoice-creation path always sets approver to None. The proposed source-approval scenario is unavailable through the public client. Draft 252 addresses approver configuration.
+- **Issue 194** — The release tolerance key is written by set_slippage_tolerance and has no reader at the audited revision. A checkout readback alone would expose an inactive setting as a quote control.
+- **Issue 224** — New invoices have no configured approver and the generated public interface cannot set one. The proposed repeat-approval scenario cannot be reached through the public client. Draft 252 addresses approver configuration.
+- **Issue 243** — Registry::deregister and Registry::deregister_contract already document missing-pair errors versus no-op behavior, authorization, and the removal event in rustdoc.
+- **Issue 246** — Escrow release rustdoc and the structured event already identify the creator as payout recipient. Both deposit-triggered settlement and explicit release pay invoice.creator.
