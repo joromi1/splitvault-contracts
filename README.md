@@ -195,3 +195,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-405 -->
+- #405: Expose the current platform and creator volume milestone settings
