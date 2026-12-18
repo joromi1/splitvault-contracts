@@ -195,3 +195,15 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-433 -->
+- #433: Preserve refund preferences when compressing Split payment records
+
+<!-- handsoff-issue-434 -->
+- #434: Reconcile payer records when applying a partial Split refund
+
+<!-- handsoff-issue-435 -->
+- #435: Use one default minimum recipient count for Split creation and readback
+
+<!-- handsoff-issue-436 -->
+- #436: Expose current recipient whitelist membership on Split invoices
