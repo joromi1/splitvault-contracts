@@ -3374,9 +3374,16 @@ impl SplitContract {
     }
 
     /// Set the global payer aggregate limit and window. Requires admin auth.
+    ///
+    /// Issue #336: A positive limit requires a positive `window_secs` so the cap
+    /// has a usable accumulation interval. Pass `limit == 0` to disable the cap.
     pub fn set_global_payer_limit(env: Env, admin: Address, limit: i128, window_secs: u64) {
         require_admin_role(&env, &admin, AdminRole::Operator);
         assert!(limit >= 0, "limit must be non-negative");
+        assert!(
+            window_secs > 0 || limit == 0,
+            "window_secs must be positive when limit > 0"
+        );
         env.storage()
             .persistent()
             .set(&global_payer_limit_key(), &limit);
@@ -3624,13 +3631,30 @@ impl SplitContract {
     // -----------------------------------------------------------------------
 
     /// Propose a new admin. Requires current admin auth.
+    ///
+    /// Issue #337: Event attribution uses the authenticated stored administrator
+    /// returned by `require_admin(&env)` rather than the unvalidated external argument.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
-        require_admin(&env);
+        let auth_admin = require_admin(&env);
         let _ = admin;
         env.storage()
             .instance()
             .set(&pending_admin_key(), &new_admin);
-        events::admin_transfer_proposed(&env, &admin, &new_admin);
+        events::admin_transfer_proposed(&env, &auth_admin, &new_admin);
+    }
+
+    /// Issue #338: Cancel a pending primary-admin handover proposal.
+    /// Requires authentication from the active administrator, removes the pending
+    /// proposal, and emits `admin_transfer_cancelled`.
+    pub fn cancel_admin_transfer(env: Env) {
+        let auth_admin = require_admin(&env);
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&pending_admin_key())
+            .expect("no pending admin");
+        env.storage().instance().remove(&pending_admin_key());
+        events::admin_transfer_cancelled(&env, &auth_admin, &pending);
     }
 
     /// Accept the admin role. Requires the proposed admin to authenticate.
