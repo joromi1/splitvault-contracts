@@ -256,7 +256,6 @@ impl DashboardContract {
         env.storage().persistent().set(&key, &dashboard);
         refresh_aggregate_ttl(&env, &key);
 
-        // Emit event for real-time indexing of creator metrics (#107).
         dashboard_record_released(
             &env,
             &creator,
@@ -265,9 +264,10 @@ impl DashboardContract {
         );
     }
 
-    /// Record a refunded invoice for `creator`.
-    pub fn record_refunded(env: Env, creator: Address, total: i128) {
-        require_authorized_split_contract(&env, &env.current_contract_address());
+    /// Record a refund. A zero amount increments the count without adding volume.
+    pub fn record_refunded(env: Env, producer: Address, creator: Address, total: i128) {
+        require_authorized_split_contract(&env, &producer);
+        assert!(total >= 0, "negative dashboard amount");
 
         let key = creator_dashboard_key(&creator);
         let mut dashboard: CreatorDashboard =
@@ -278,38 +278,179 @@ impl DashboardContract {
             .expect("refunded_count overflow");
         dashboard.refunded_volume = dashboard
             .refunded_volume
-            .checked_add(amount)
+            .checked_add(total)
             .expect("refunded_volume overflow");
         env.storage().persistent().set(&key, &dashboard);
         refresh_aggregate_ttl(&env, &key);
 
-        // Emit event for real-time indexing of creator metrics (#107).
         dashboard_record_refunded(&env, &creator, dashboard.refunded_count);
     }
 
-    /// Read the aggregated dashboard for `creator`.
-    pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
+    pub fn get_dashboard(env: Env, creator: Address) -> CreatorDashboard {
         env.storage()
             .persistent()
             .get(&creator_dashboard_key(&creator))
             .unwrap_or_default()
     }
-
-    /// Load the aggregated dashboard for `creator`, defaulting to empty metrics.
-    fn load(env: &Env, creator: &Address) -> CreatorDashboard {
-        env.storage()
-            .persistent()
-            .get(&creator_dashboard_key(creator))
-            .unwrap_or(CreatorDashboard {
-                invoice_count: 0,
-                total_volume: 0,
-                released_count: 0,
-                refunded_count: 0,
-                released_volume: 0,
-                refunded_volume: 0,
-            })
-    }
 }
 
 #[cfg(test)]
-mod test;
+mod test {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Events};
+    use soroban_sdk::{vec, IntoVal, Val};
+
+    fn setup() -> (Env, DashboardContractClient<'static>, Address, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, DashboardContract);
+        let client = DashboardContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let split = Address::generate(&env);
+        client.initialize(&admin, &split);
+        (env, client, admin, split)
+    }
+
+    fn seed_dashboard(env: &Env, creator: &Address, dashboard: &CreatorDashboard) {
+        env.as_contract(&env.current_contract_address(), || {
+            env.storage()
+                .persistent()
+                .set(&creator_dashboard_key(creator), dashboard);
+        });
+    }
+
+    #[test]
+    fn record_created_rejects_count_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            invoice_count: u64::MAX,
+            total_volume: 42,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_created(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_created_rejects_volume_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            invoice_count: 7,
+            total_volume: i128::MAX,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_created(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_released_rejects_count_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            released_count: u64::MAX,
+            released_volume: 42,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_released(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_released_rejects_volume_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            released_count: 7,
+            released_volume: i128::MAX,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_released(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_refunded_rejects_count_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            refunded_count: u64::MAX,
+            refunded_volume: 42,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_refunded(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_refunded_rejects_volume_overflow_atomically() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+        let seeded = CreatorDashboard {
+            refunded_count: 7,
+            refunded_volume: i128::MAX,
+            ..Default::default()
+        };
+        seed_dashboard(&env, &creator, &seeded);
+
+        let result = client.try_record_refunded(&split, &creator, &1);
+        assert!(result.is_err());
+
+        assert_eq!(client.get_dashboard(&creator), seeded);
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn record_created_emits_event_on_success() {
+        let (env, client, _admin, split) = setup();
+        let creator = Address::generate(&env);
+
+        client.record_created(&split, &creator, &100);
+
+        let dashboard = client.get_dashboard(&creator);
+        assert_eq!(dashboard.invoice_count, 1);
+        assert_eq!(dashboard.total_volume, 100);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        assert_eq!(
+            topics,
+            vec![
+                &env,
+                symbol_short!("dash").into_val(&env),
+                symbol_short!("created").into_val(&env),
+                creator.clone().into_val(&env),
+            ]
+        );
+        let expected: Val = (1u64, 100i128).into_val(&env);
+        assert_eq!(data, expected);
+    }
+}
