@@ -204,3 +204,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-414 -->
 - #414: Pin release-tranche accumulator behavior when two tranches unlock together
+
+<!-- handsoff-issue-415 -->
+- #415: Add a fee-tier preflight view with the selected threshold
