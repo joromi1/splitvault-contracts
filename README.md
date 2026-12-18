@@ -135,6 +135,41 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
+## Recipient-Aligned Vector Ordering
+
+`create_invoice_with_recipients` accepts positional vectors: `amounts`,
+`recipient_tokens`, and payout metadata are aligned by index. Index `i` of every
+vector describes the same recipient. Callers **must not** reorder one vector
+independently when preparing a batched form — reordering `amounts` without
+reordering `recipient_tokens` (or vice versa) silently mispairs payouts.
+
+Build the form by pairing each recipient's fields first, then projecting the
+pairs into parallel vectors:
+
+```rust
+// Two-token example: each recipient keeps its own amount and token.
+let pairs = vec![
+    (recipient_a, 500_i128, usdc_token),   // index 0
+    (recipient_b, 250_i128, eurc_token),   // index 1
+];
+
+let recipients: Vec<Address> = pairs.iter().map(|(r, _, _)| *r).collect();
+let amounts: Vec<i128> = pairs.iter().map(|(_, a, _)| *a).collect();
+let recipient_tokens: Vec<Address> = pairs.iter().map(|(_, _, t)| *t).collect();
+
+let invoice_id = client.create_invoice_with_recipients(
+    &creator,
+    &recipients,
+    &amounts,
+    &recipient_tokens,
+    &deadline,
+);
+```
+
+After creation, read the invoice back with `get_invoice` and assert that
+`amounts[i]` and `recipient_tokens[i]` still correspond to `recipients[i]`
+(e.g. `recipient_token_for(invoice_id, recipient_a) == usdc_token`).
+
 ## Testnet Contract Address
 
 ```
