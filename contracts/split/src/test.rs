@@ -10960,3 +10960,144 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_recipient_max_payouts_validation_and_fee_rollback() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let r3 = Address::generate(&env);
+
+    c.set_creation_fee(&admin, &50_i128);
+    StellarAssetClient::new(&env, &token_id).mint(&creator, &500);
+    env.ledger().set_timestamp(1_000);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(r1);
+    recipients.push_back(r2);
+    recipients.push_back(r3);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    amounts.push_back(100_i128);
+    amounts.push_back(100_i128);
+
+    // Valid mix of absent (None), zero (Some(0)), and positive (Some(200)) caps succeeds.
+    let mut valid_opts = default_options(&env);
+    let mut valid_caps: Vec<Option<i128>> = Vec::new(&env);
+    valid_caps.push_back(None);
+    valid_caps.push_back(Some(0));
+    valid_caps.push_back(Some(200));
+    valid_opts.ext.recipient_max_payouts = Some(valid_caps);
+
+    let id1 = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_000_u64,
+        &valid_opts,
+    );
+    assert_eq!(id1, 1);
+
+    // Negative cap must fail with InvalidAmount, charge no creation fee, and save no invoice.
+    let bal_before = tk.balance(&creator);
+    let mut bad_opts = default_options(&env);
+    let mut bad_caps: Vec<Option<i128>> = Vec::new(&env);
+    bad_caps.push_back(None);
+    bad_caps.push_back(Some(-1));
+    bad_caps.push_back(Some(200));
+    bad_opts.ext.recipient_max_payouts = Some(bad_caps);
+
+    assert_eq!(
+        c.try_create_invoice(
+            &creator,
+            &recipients,
+            &amounts,
+            &token_id,
+            &9_000_u64,
+            &bad_opts,
+        )
+        .unwrap_err(),
+        Ok(ContractError::InvalidAmount.into())
+    );
+    assert_eq!(tk.balance(&creator), bal_before);
+    assert!(c.try_get_invoice(&2_u64).is_err());
+}
+
+#[test]
+fn test_instalment_plan_validation_and_next_tranche_view() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    env.ledger().set_timestamp(1_000);
+    env.ledger().set_sequence_number(10);
+
+    let mut tranches = Vec::new(&env);
+    tranches.push_back(InstalmentTranche {
+        amount: 60,
+        ledger: 10,
+    });
+    tranches.push_back(InstalmentTranche {
+        amount: 40,
+        ledger: 20,
+    });
+    let plan = InstalmentPlan {
+        tranches,
+        paid_index: 0,
+    };
+
+    // Issue #341: missing invoice ID is rejected and stores no plan state.
+    assert!(c.try_register_instalment_plan(&payer, &999_u64, &plan).is_err());
+    assert_eq!(c.get_instalment_status(&999_u64, &payer), (0, 0));
+    assert_eq!(c.get_next_instalment(&999_u64, &payer), None);
+
+    // Terminal (Released) invoice is rejected with InvalidStatus and stores no plan.
+    let settled_id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    c.pay(&payer, &settled_id, &100_i128, &0_u64, &false, &false, &None);
+    assert_eq!(
+        c.try_register_instalment_plan(&payer, &settled_id, &plan)
+            .unwrap_err(),
+        Ok(ContractError::InvalidStatus.into())
+    );
+    assert_eq!(c.get_instalment_status(&settled_id, &payer), (0, 0));
+    assert_eq!(c.get_next_instalment(&settled_id, &payer), None);
+
+    // Eligible Pending invoice accepts plan and advances get_next_instalment per payment.
+    let id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    assert_eq!(c.get_next_instalment(&id, &payer), None);
+
+    c.register_instalment_plan(&payer, &id, &plan);
+    assert_eq!(
+        c.get_next_instalment(&id, &payer),
+        Some(InstalmentTranche {
+            amount: 60,
+            ledger: 10,
+        })
+    );
+
+    // First instalment payment advances to tranche 1.
+    c.pay(&payer, &id, &60_i128, &1_u64, &false, &false, &None);
+    assert_eq!(c.get_instalment_status(&id, &payer), (1, 2));
+    assert_eq!(
+        c.get_next_instalment(&id, &payer),
+        Some(InstalmentTranche {
+            amount: 40,
+            ledger: 20,
+        })
+    );
+
+    // Second instalment completes the plan -> get_next_instalment returns None.
+    env.ledger().set_sequence_number(20);
+    c.pay(&payer, &id, &40_i128, &2_u64, &false, &false, &None);
+    assert_eq!(c.get_instalment_status(&id, &payer), (2, 2));
+    assert_eq!(c.get_next_instalment(&id, &payer), None);
+}
