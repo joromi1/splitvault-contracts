@@ -1977,6 +1977,7 @@ fn load_invoice(env: &Env, id: u64) -> Invoice {
             arbiter: None,
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             auction_on_expiry: false,
             auction_end: 0,
             bids: Vec::new(env),
@@ -4755,6 +4756,7 @@ impl SplitContract {
                         arbiter: None,
                         disputed: false,
                         admin_frozen: false,
+                        admin_pause_reason: None,
                         auction_on_expiry: false,
                         auction_end: 0,
                         bids: Vec::new(&env),
@@ -5243,13 +5245,17 @@ impl SplitContract {
         let _ = admin;
 
         assert!(tiers.len() <= 5, "Maximum 5 rebate tiers allowed");
-        for i in 1..tiers.len() {
-            let prev = tiers.get(i - 1).unwrap();
-            let curr = tiers.get(i).unwrap();
-            assert!(
-                prev.min_volume < curr.min_volume,
-                "rebate tiers must be sorted"
-            );
+        for i in 0..tiers.len() {
+            let tier = tiers.get(i).unwrap();
+            assert_valid_bps(tier.rebate_bps)
+                .unwrap_or_else(|e| panic_with_error!(&env, e));
+            if i > 0 {
+                let prev = tiers.get(i - 1).unwrap();
+                assert!(
+                    prev.min_volume < tier.min_volume,
+                    "rebate tiers must be sorted"
+                );
+            }
         }
 
         env.storage().instance().set(&rebate_tiers_key(), &tiers);
@@ -5261,6 +5267,15 @@ impl SplitContract {
             .instance()
             .get(&rebate_tiers_key())
             .unwrap_or(Vec::new(&env))
+    }
+
+    /// Issue #343: Return a creator's currently accrued rebate balance in the
+    /// contract's configured USDC token (`0` if none accrued or after withdrawal).
+    pub fn get_rebate_balance(env: Env, creator: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&rebate_balance_key(&creator))
+            .unwrap_or(0i128)
     }
 
     /// Withdraw any accrued rebate balance for a creator.
@@ -6479,6 +6494,7 @@ impl SplitContract {
             allowed_callers: None,
             refunded_addresses: Vec::new(env),
             admin_frozen: false,
+            admin_pause_reason: None,
             min_funding_amount: 0,
             target_usd_cents,
             oracle,
@@ -7100,6 +7116,7 @@ impl SplitContract {
             arbiter: source.arbiter.clone(),
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             scheduled_release_at: source.scheduled_release_at,
             priorities: source.priorities.clone(),
             target_usd_cents: source.target_usd_cents,
@@ -9933,15 +9950,15 @@ impl SplitContract {
         assert!(!invoice.admin_frozen, "invoice already frozen by admin");
 
         invoice.admin_frozen = true;
-        invoice.pause_reason = Some(reason.clone());
+        invoice.admin_pause_reason = Some(reason.clone());
         save_invoice(&env, invoice_id, &invoice);
 
         append_audit_entry(&env, invoice_id, symbol_short!("adm_frz"), &admin_addr);
         events::invoice_admin_frozen(&env, invoice_id, &admin_addr, &reason);
     }
 
-    /// Admin unfreeze an invoice (clears admin_frozen).
-    /// Requires admin auth.
+    /// Admin unfreeze an invoice (clears admin_frozen and admin_pause_reason independently
+    /// of any active creator pause). Requires admin auth.
     pub fn admin_unfreeze(env: Env, admin: Address, invoice_id: u64) {
         let admin_addr = require_admin(&env);
         let _ = admin;
@@ -9950,9 +9967,7 @@ impl SplitContract {
         assert!(invoice.admin_frozen, "invoice is not frozen by admin");
 
         invoice.admin_frozen = false;
-        if !invoice.frozen {
-            invoice.pause_reason = None;
-        }
+        invoice.admin_pause_reason = None;
         save_invoice(&env, invoice_id, &invoice);
 
         append_audit_entry(&env, invoice_id, symbol_short!("adm_unf"), &admin_addr);
@@ -12475,6 +12490,7 @@ impl SplitContract {
             arbiter: old_invoice.arbiter.clone(),
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             auction_on_expiry: false,
             auction_end: 0,
             bids: Vec::new(&env),

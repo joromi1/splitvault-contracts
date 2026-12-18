@@ -10960,3 +10960,125 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_set_rebate_tiers_rejects_out_of_range_bps_without_replacing_valid_schedule() {
+    let (env, contract_id, _token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let admin = Address::generate(&env);
+
+    let mut valid = Vec::new(&env);
+    valid.push_back(RebateTier {
+        min_volume: 1_000,
+        rebate_bps: 100,
+    });
+    valid.push_back(RebateTier {
+        min_volume: 10_000,
+        rebate_bps: 500,
+    });
+    c.set_rebate_tiers(&admin, &valid);
+    assert_eq!(c.get_rebate_tiers().len(), 2);
+
+    // A schedule containing one out-of-range tier (> 10_000 bps) must be rejected
+    // and must NOT overwrite the existing valid schedule.
+    let mut invalid = Vec::new(&env);
+    invalid.push_back(RebateTier {
+        min_volume: 1_000,
+        rebate_bps: 200,
+    });
+    invalid.push_back(RebateTier {
+        min_volume: 20_000,
+        rebate_bps: 10_001,
+    });
+    assert_eq!(
+        c.try_set_rebate_tiers(&admin, &invalid).unwrap_err(),
+        Ok(ContractError::InvalidAmount.into())
+    );
+
+    let stored = c.get_rebate_tiers();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.get(0).unwrap().rebate_bps, 100);
+    assert_eq!(stored.get(1).unwrap().rebate_bps, 500);
+}
+
+#[test]
+fn test_get_rebate_balance_matches_withdrawal_and_resets_to_zero() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+    let creator = Address::generate(&env);
+
+    // Default balance before accrual is zero.
+    assert_eq!(c.get_rebate_balance(&creator), 0);
+
+    // Seed accrued rebate balance and fund contract with USDC token to match.
+    let accrued = 250_i128;
+    StellarAssetClient::new(&env, &token_id).mint(&contract_id, &accrued);
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&rebate_balance_key(&creator), &accrued);
+    });
+
+    assert_eq!(c.get_rebate_balance(&creator), accrued);
+    let bal_before = tk.balance(&creator);
+    c.withdraw_rebate(&creator);
+    assert_eq!(tk.balance(&creator) - bal_before, accrued);
+    assert_eq!(c.get_rebate_balance(&creator), 0);
+}
+
+#[test]
+fn test_independent_creator_and_admin_pause_reasons() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    env.ledger().set_timestamp(1_000);
+
+    let creator_reason = String::from_str(&env, "creator maintenance");
+    let admin_reason = String::from_str(&env, "compliance hold");
+
+    // Order A: creator pause -> admin freeze -> admin force-resume -> admin unfreeze.
+    let id1 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    c.pause_invoice(&creator, &id1, &creator_reason, &None);
+    c.admin_freeze(&admin, &id1, &admin_reason);
+
+    let inv1 = c.get_invoice(&id1);
+    assert!(inv1.frozen);
+    assert_eq!(inv1.pause_reason, Some(creator_reason.clone()));
+    assert!(inv1.admin_frozen);
+    assert_eq!(inv1.admin_pause_reason, Some(admin_reason.clone()));
+
+    // Force-resuming creator pause clears only creator fields; admin freeze + reason persist.
+    c.admin_force_resume(&admin, &id1);
+    let inv1_after_resume = c.get_invoice(&id1);
+    assert!(!inv1_after_resume.frozen);
+    assert_eq!(inv1_after_resume.pause_reason, None);
+    assert!(inv1_after_resume.admin_frozen);
+    assert_eq!(inv1_after_resume.admin_pause_reason, Some(admin_reason.clone()));
+
+    c.admin_unfreeze(&admin, &id1);
+    let inv1_clear = c.get_invoice(&id1);
+    assert!(!inv1_clear.admin_frozen);
+    assert_eq!(inv1_clear.admin_pause_reason, None);
+
+    // Order B: admin freeze -> creator pause -> admin unfreeze -> creator resume.
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    c.admin_freeze(&admin, &id2, &admin_reason);
+    c.pause_invoice(&creator, &id2, &creator_reason, &None);
+
+    // Clearing admin freeze first preserves creator pause and creator reason.
+    c.admin_unfreeze(&admin, &id2);
+    let inv2_after_unfreeze = c.get_invoice(&id2);
+    assert!(!inv2_after_unfreeze.admin_frozen);
+    assert_eq!(inv2_after_unfreeze.admin_pause_reason, None);
+    assert!(inv2_after_unfreeze.frozen);
+    assert_eq!(inv2_after_unfreeze.pause_reason, Some(creator_reason));
+
+    c.resume_invoice(&creator, &id2);
+    let inv2_clear = c.get_invoice(&id2);
+    assert!(!inv2_clear.frozen);
+    assert_eq!(inv2_clear.pause_reason, None);
+}
