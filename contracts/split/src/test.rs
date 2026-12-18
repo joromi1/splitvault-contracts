@@ -10960,3 +10960,122 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_set_fee_tiers_validation_and_empty_reset() {
+    let (env, contract_id, _token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+
+    // Valid ascending tiers including u64::MAX boundary.
+    let mut valid = Vec::new(&env);
+    valid.push_back(FeeTier {
+        volume_threshold: 0,
+        fee_bps: 300,
+    });
+    valid.push_back(FeeTier {
+        volume_threshold: u64::MAX,
+        fee_bps: 100,
+    });
+    c.set_fee_tiers(&admin, &valid);
+    assert_eq!(c.get_applicable_fee(&creator), 300);
+
+    // Oversized schedule (> 5 tiers) rejected; previous tiers preserved.
+    let mut too_many = Vec::new(&env);
+    for i in 0..6u64 {
+        too_many.push_back(FeeTier {
+            volume_threshold: i * 100,
+            fee_bps: 100,
+        });
+    }
+    assert!(c.try_set_fee_tiers(&admin, &too_many).is_err());
+
+    // Duplicate threshold rejected.
+    let mut dup = Vec::new(&env);
+    dup.push_back(FeeTier {
+        volume_threshold: 100,
+        fee_bps: 200,
+    });
+    dup.push_back(FeeTier {
+        volume_threshold: 100,
+        fee_bps: 100,
+    });
+    assert!(c.try_set_fee_tiers(&admin, &dup).is_err());
+
+    // Descending threshold rejected.
+    let mut desc = Vec::new(&env);
+    desc.push_back(FeeTier {
+        volume_threshold: 500,
+        fee_bps: 200,
+    });
+    desc.push_back(FeeTier {
+        volume_threshold: 100,
+        fee_bps: 100,
+    });
+    assert!(c.try_set_fee_tiers(&admin, &desc).is_err());
+
+    // Out-of-range fee_bps (> 10_000) rejected.
+    let mut bad_bps = Vec::new(&env);
+    bad_bps.push_back(FeeTier {
+        volume_threshold: 100,
+        fee_bps: 10_001,
+    });
+    assert_eq!(
+        c.try_set_fee_tiers(&admin, &bad_bps).unwrap_err(),
+        Ok(ContractError::InvalidAmount.into())
+    );
+
+    // Previous valid tiers remain intact after all rejected writes.
+    assert_eq!(c.get_applicable_fee(&creator), 300);
+
+    // Empty reset clears tiers cleanly.
+    c.set_fee_tiers(&admin, &Vec::new(&env));
+    assert_eq!(c.get_applicable_fee(&creator), c.get_platform_fee_bps());
+}
+
+#[test]
+fn test_channel_reopen_guard_and_get_channel_view() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 500, &token_id, 9_000);
+
+    // Before opening: get_channel returns None.
+    assert_eq!(c.get_channel(&id, &payer), None);
+
+    // Open channel with 300 deposit.
+    c.open_channel(&payer, &id, &300_i128);
+    assert_eq!(c.get_channel(&id, &payer), Some((300, 300)));
+    assert_eq!(tk.balance(&payer), 700);
+    assert_eq!(tk.balance(&contract_id), 300);
+
+    // Second open_channel before settlement must fail without moving tokens or clobbering deposit.
+    assert!(c.try_open_channel(&payer, &id, &200_i128).is_err());
+    assert_eq!(c.get_channel(&id, &payer), Some((300, 300)));
+    assert_eq!(tk.balance(&payer), 700);
+    assert_eq!(tk.balance(&contract_id), 300);
+
+    // Partial debit updates remaining balance while keeping original deposit intact.
+    c.channel_pay(&payer, &id, &120_i128);
+    assert_eq!(c.get_channel(&id, &payer), Some((180, 300)));
+
+    // Close channel settles 120 to invoice and returns 180 to payer.
+    c.close_channel(&payer, &id);
+    assert_eq!(c.get_channel(&id, &payer), None);
+    assert_eq!(c.get_invoice(&id).funded, 120);
+    assert_eq!(tk.balance(&payer), 880);
+    assert_eq!(tk.balance(&contract_id), 120);
+
+    // Reopening after closure succeeds cleanly.
+    c.open_channel(&payer, &id, &100_i128);
+    assert_eq!(c.get_channel(&id, &payer), Some((100, 100)));
+}

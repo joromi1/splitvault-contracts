@@ -4945,16 +4945,20 @@ impl SplitContract {
         let _admin_addr = require_admin(&env);
         let _ = admin;
 
-        debug_assert!(tiers.len() <= 5, "Maximum 5 fee tiers allowed");
+        // Issue #333: enforce schedule bounds, strict ascending threshold order,
+        // and basis-point domain in release builds (not debug_assert!).
+        assert!(tiers.len() <= 5, "Maximum 5 fee tiers allowed");
 
-        // Verify tiers are sorted by volume_threshold in ascending order
-        for i in 1..tiers.len() {
-            let prev = tiers.get(i - 1).unwrap();
+        for i in 0..tiers.len() {
             let curr = tiers.get(i).unwrap();
-            debug_assert!(
-                prev.volume_threshold < curr.volume_threshold,
-                "Fee tiers must be sorted by volume_threshold"
-            );
+            assert_valid_bps(curr.fee_bps).unwrap_or_else(|e| panic_with_error!(&env, e));
+            if i > 0 {
+                let prev = tiers.get(i - 1).unwrap();
+                assert!(
+                    prev.volume_threshold < curr.volume_threshold,
+                    "Fee tiers must be sorted by volume_threshold"
+                );
+            }
         }
 
         env.storage().instance().set(&fee_tiers_key(), &tiers);
@@ -7243,14 +7247,20 @@ impl SplitContract {
         );
         assert!(!invoice.disputed, "invoice is disputed");
 
+        // Issue #334: require settlement of any existing channel for (invoice_id, payer)
+        // before opening a new one so the original deposit cannot be overwritten/lost.
+        let key = channel_key(invoice_id, &payer);
+        assert!(
+            !env.storage().persistent().has(&key),
+            "channel already open"
+        );
+
         let token_client = token::Client::new(&env, &funding_token_for(&invoice));
         token_client.transfer(&payer, &env.current_contract_address(), &deposit);
 
         // Store (balance, deposited)
         let state: (i128, i128) = (deposit, deposit);
-        env.storage()
-            .persistent()
-            .set(&channel_key(invoice_id, &payer), &state);
+        env.storage().persistent().set(&key, &state);
     }
 
     pub fn channel_pay(env: Env, payer: Address, invoice_id: u64, amount: i128) {
@@ -7369,6 +7379,14 @@ impl SplitContract {
         env.storage()
             .persistent()
             .remove(&channel_key(invoice_id, &payer));
+    }
+
+    /// Issue #335: Return the active payment channel's `(remaining_balance, original_deposit)`
+    /// in the invoice's funding token units, or `None` if no channel is currently open.
+    pub fn get_channel(env: Env, invoice_id: u64, payer: Address) -> Option<(i128, i128)> {
+        env.storage()
+            .persistent()
+            .get(&channel_key(invoice_id, &payer))
     }
 
     /// Issue #38: Force-close a payment channel on behalf of a payer who has
