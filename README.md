@@ -195,3 +195,12 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-426 -->
+- #426: Keep the payout lock lookup and its storage identity in one helper
+
+<!-- handsoff-issue-427 -->
+- #427: Advance the Split payment root when an accepted payment is recorded
+
+<!-- handsoff-issue-428 -->
+- #428: Allow new Split invoices to declare a release approver
