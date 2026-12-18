@@ -139,3 +139,44 @@ pub fn offset_timestamp(now: u64, offset_secs: i64) -> u64 {
     let wide = now as i128 + offset_secs as i128;
     wide.clamp(0, u64::MAX as i128) as u64
 }
+
+#[cfg(test)]
+mod create_invoice_bps_tests {
+    use super::*;
+
+    #[test]
+    fn create_invoice_exercises_bps_boundary_9999_10000_and_10001() {
+        let env = Env::default();
+        let (contract_id, token_id) = setup(&env);
+        let c = client(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let mut recs = Vec::new(&env);
+        recs.push_back(Address::generate(&env));
+        let mut amts = Vec::new(&env);
+        amts.push_back(1_000_i128);
+        let deadline = offset_timestamp(env.ledger().timestamp(), 1_000);
+
+        for valid_bps in [9_999_u32, 10_000_u32] {
+            let mut opts = default_options(&env);
+            opts.min_funding_bps = Some(valid_bps);
+            opts.penalty_bps = Some(valid_bps);
+            opts.insurance_premium_bps = Some(valid_bps);
+            opts.tax_bps = Some(valid_bps);
+            opts.tax_authority = Some(Address::generate(&env));
+            let res = c.try_create_invoice(&creator, &recs, &amts, &token_id, &deadline, &opts);
+            assert!(
+                matches!(res, Ok(Ok(_))),
+                "bps {} should be accepted at creation",
+                valid_bps
+            );
+        }
+
+        // Out-of-range 10_001 must reach rejection without harness clamping.
+        let mut invalid_opts = default_options(&env);
+        invalid_opts.penalty_bps = Some(10_001_u32);
+        let rejected =
+            c.try_create_invoice(&creator, &recs, &amts, &token_id, &deadline, &invalid_opts);
+        assert!(rejected.is_err(), "bps 10_001 must be rejected at creation");
+    }
+}

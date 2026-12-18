@@ -401,3 +401,45 @@ fn test_record_amount_boundaries() {
     assert!(env.events().all().events().is_empty());
     assert_eq!(client.get_creator_dashboard(&creator), before);
 }
+
+#[test]
+fn test_legacy_dashboard_record_reads_and_updates_without_losing_totals() {
+    let (env, split_id, dashboard_id) = setup();
+    let client = DashboardContractClient::new(&env, &dashboard_id);
+    let creator = Address::generate(&env);
+
+    // Seed a pre-#113 LegacyCreatorDashboard record directly in persistent storage.
+    let legacy = LegacyCreatorDashboard {
+        invoice_count: 4,
+        total_volume: 10_000,
+        released_count: 2,
+        refunded_count: 1,
+        released_volume: 6_000,
+    };
+    env.as_contract(&dashboard_id, || {
+        env.storage()
+            .persistent()
+            .set(&creator_dashboard_key(&creator), &legacy);
+    });
+
+    // Compatible read path returns all legacy totals with refunded_volume defaulting to 0.
+    let read_legacy = client.get_creator_dashboard(&creator);
+    assert_eq!(read_legacy.invoice_count, 4);
+    assert_eq!(read_legacy.total_volume, 10_000);
+    assert_eq!(read_legacy.released_count, 2);
+    assert_eq!(read_legacy.refunded_count, 1);
+    assert_eq!(read_legacy.released_volume, 6_000);
+    assert_eq!(read_legacy.refunded_volume, 0);
+
+    // Subsequent updates upgrade the stored record without losing any prior totals.
+    client.record_refunded(&split_id, &creator, &1_500_i128);
+    client.record_created(&split_id, &creator, &2_500_i128);
+
+    let updated = client.get_creator_dashboard(&creator);
+    assert_eq!(updated.invoice_count, 5);
+    assert_eq!(updated.total_volume, 12_500);
+    assert_eq!(updated.released_count, 2);
+    assert_eq!(updated.refunded_count, 2);
+    assert_eq!(updated.released_volume, 6_000);
+    assert_eq!(updated.refunded_volume, 1_500);
+}
