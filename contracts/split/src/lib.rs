@@ -111,7 +111,8 @@ const MAX_PARENT_DEPTH: u32 = 10;
 use types::{
     AdminAction, AdminRole, AdminSet, AuditEntry, Bid, CircuitBreakerStatus, CloneOverrides,
     CompactInvoice, CompactMigrateResult, CompletionProof, ComputeEstimate, ConfidentialPayment,
-    ContributionResult, CreateInvoiceParams, CreatorStats, DelayedPayout, DelegationAllowance,
+    ContributionResult, CreateInvoiceParams, CreatorCooldownStatus, CreatorStats, DelayedPayout,
+    DelegationAllowance,
     DisputeOutcome, DisputeRecord, DisputeStatus, FeeBracket, FeeSplit, FeeTier, InstalmentPlan,
     Invoice, InvoiceCore, InvoiceExt, InvoiceExt2, InvoiceExt3, InvoiceHot, InvoiceOptions,
     InvoiceOptions2, InvoicePayment, InvoiceStats, InvoiceStatus, InvoiceTemplate,
@@ -3565,6 +3566,32 @@ impl SplitContract {
             .persistent()
             .get(&creator_cooldown_key(&creator))
             .unwrap_or(0u64)
+    }
+
+    /// Issue #357: Inspect the global cancellation cooldown configuration together
+    /// with a creator's active cooldown expiry and remaining ledgers.
+    ///
+    /// All fields use ledger sequence units. `cooldown_ledgers` is the configured
+    /// duration applied on future cancellations (`0` = disabled), whereas
+    /// `is_active` and `remaining_ledgers` reflect whether `creator` is currently
+    /// blocked at `env.ledger().sequence()`.
+    pub fn get_creator_cooldown_status(env: Env, creator: Address) -> CreatorCooldownStatus {
+        let cooldown_ledgers = Self::get_cancellation_cooldown(env.clone());
+        let cooldown_until_ledger = Self::get_creator_cooldown(env.clone(), creator);
+        let current_ledger = env.ledger().sequence() as u64;
+        let is_active = cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger;
+        let remaining_ledgers = if is_active {
+            cooldown_until_ledger.saturating_sub(current_ledger)
+        } else {
+            0
+        };
+        CreatorCooldownStatus {
+            cooldown_ledgers,
+            cooldown_until_ledger,
+            current_ledger,
+            is_active,
+            remaining_ledgers,
+        }
     }
 
     pub fn set_commitment_expiry(env: Env, admin: Address, ledgers: u32) {
