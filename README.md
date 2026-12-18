@@ -204,3 +204,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-377 -->
 - #377: Cover simultaneous escrow liabilities in different token contracts
+
+<!-- handsoff-issue-382 -->
+- #382: Look up the deployed factory address from a recorded creator and salt
