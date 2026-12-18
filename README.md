@@ -201,3 +201,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-375 -->
 - #375: Cover duplicate payer entries in one escrow refund batch
+
+<!-- handsoff-issue-377 -->
+- #377: Cover simultaneous escrow liabilities in different token contracts
