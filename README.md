@@ -198,3 +198,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-408 -->
 - #408: Expose address-level invoice creation pause exemptions
+
+<!-- handsoff-issue-409 -->
+- #409: Assert channel settlement clears balances and allows a fresh channel
