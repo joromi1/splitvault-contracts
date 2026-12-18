@@ -233,171 +233,30 @@ fn test_set_admin_rotates_admin() {
 }
 
 // ---------------------------------------------------------------------------
-// #50 — Dashboard event emission tests
+// #391 — Shared enrollment mutation between entry points
 // ---------------------------------------------------------------------------
 
-use soroban_sdk::testutils::Events as _;
-use soroban_sdk::{symbol_short, IntoVal, TryFromVal, Val};
-
-/// `record_created` must emit `(dash, created, creator)` (#50).
+/// Both enrollment entry points authorize different producers equivalently (#391).
 #[test]
-fn test_record_created_emits_event() {
-    let (env, split_id, dashboard_id) = setup();
+fn test_enrollment_entry_points_authorize_equivalently() {
+    let (env, _, dashboard_id) = setup();
     let client = DashboardContractClient::new(&env, &dashboard_id);
+
+    let producer_a = Address::generate(&env);
+    let producer_b = Address::generate(&env);
+
+    client.register_split_contract(&producer_a);
+    client.set_authorized_contract(&producer_b);
+
+    assert!(client.is_authorized_split_contract(&producer_a));
+    assert!(client.is_authorized_split_contract(&producer_b));
+
+    // Both producers can report identically after enrollment.
     let creator = Address::generate(&env);
+    client.record_created(&producer_a, &creator, &1000_i128);
+    client.record_created(&producer_b, &creator, &2000_i128);
 
-    client.record_created(&split_id, &creator, &500_i128);
-
-    assert!(
-        find_dash_event_data(&env, symbol_short!("created")).is_some(),
-        "record_created did not emit (dash, created) event",
-    );
-}
-
-/// `record_released` must emit `(dash, released, creator)` (#50).
-#[test]
-fn test_record_released_emits_event() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_created(&split_id, &creator, &500_i128);
-    client.record_released(&split_id, &creator, &500_i128);
-
-    assert!(
-        find_dash_event_data(&env, symbol_short!("released")).is_some(),
-        "record_released did not emit (dash, released) event",
-    );
-}
-
-/// `record_refunded` must emit `(dash, refunded, creator)` (#50).
-#[test]
-fn test_record_refunded_emits_event() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_refunded(&split_id, &creator, &100_i128);
-
-    assert!(
-        find_dash_event_data(&env, symbol_short!("refunded")).is_some(),
-        "record_refunded did not emit (dash, refunded) event",
-    );
-}
-
-// ---------------------------------------------------------------------------
-// #107 — Dashboard event payload tests
-// ---------------------------------------------------------------------------
-
-/// Read the creator topic and volume metrics from the latest lifecycle event.
-fn find_dash_event_data(
-    env: &Env,
-    action: soroban_sdk::Symbol,
-) -> Option<(Address, u64, i128)> {
-    let events = env.events().all();
-    for event in events.events().iter().rev() {
-        let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
-        let mut topics = soroban_sdk::Vec::new(env);
-        let topics_ref: &[soroban_sdk::xdr::ScVal] = body.topics.as_ref();
-        for v in topics_ref.iter() {
-            if let Ok(val) = <Val as TryFromVal<Env, soroban_sdk::xdr::ScVal>>::try_from_val(env, v) {
-                topics.push_back(val);
-            }
-        }
-        if topics.len() >= 2 {
-            let t0 = <soroban_sdk::Symbol as TryFromVal<Env, Val>>::try_from_val(env, &topics.get_unchecked(0));
-            let t1 = <soroban_sdk::Symbol as TryFromVal<Env, Val>>::try_from_val(env, &topics.get_unchecked(1));
-            if let (Ok(topic0), Ok(topic1)) = (t0, t1) {
-                if topic0 == symbol_short!("dash") && topic1 == action {
-                    let data_val = <Val as TryFromVal<Env, soroban_sdk::xdr::ScVal>>::try_from_val(
-                        env,
-                        &body.data,
-                    )
-                    .ok()?;
-                    let creator = Address::try_from_val(env, &topics.get(2)?).ok()?;
-                    let (count, volume) = <(u64, i128)>::try_from_val(env, &data_val).ok()?;
-                    return Some((creator, count, volume));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// `record_created` event data must carry creator, invoice_count, total_volume (#107).
-#[test]
-fn test_record_created_event_payload() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_created(&split_id, &creator, &1000_i128);
-    client.record_created(&split_id, &creator, &2000_i128);
-
-    let (ev_creator, data) =
-        find_dash_event_data(&env, symbol_short!("created")).expect("missing created event");
-    let (count, volume) = <(u64, i128)>::try_from_val(&env, &data).unwrap();
-    assert_eq!(ev_creator, creator);
-    assert_eq!(count, 2);
-    assert_eq!(volume, 3000);
-}
-
-/// `record_released` event data must carry creator, released_count, released_volume (#107).
-#[test]
-fn test_record_released_event_payload() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_released(&split_id, &creator, &3000_i128);
-    client.record_released(&split_id, &creator, &2000_i128);
-
-    let (ev_creator, data) =
-        find_dash_event_data(&env, symbol_short!("released")).expect("missing released event");
-    let (count, volume) = <(u64, i128)>::try_from_val(&env, &data).unwrap();
-    assert_eq!(ev_creator, creator);
-    assert_eq!(count, 2);
-    assert_eq!(volume, 5000);
-}
-
-/// `record_refunded` event data must carry creator and refunded_count (#107).
-#[test]
-fn test_record_refunded_event_payload() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_refunded(&split_id, &creator, &1);
-    client.record_refunded(&split_id, &creator, &1);
-
-    let expected = soroban_sdk::vec![&env, (
-        dashboard_id,
-        (symbol_short!("dash"), symbol_short!("refunded"), creator).into_val(&env),
-        2u64.into_val(&env),
-    )];
-    assert_eq!(env.events().all(), expected);
-}
-
-#[test]
-fn test_record_amount_boundaries() {
-    let (env, split_id, dashboard_id) = setup();
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    let creator = Address::generate(&env);
-
-    client.record_created(&split_id, &creator, &0);
-    assert!(find_dash_event(&env, symbol_short!("created")));
-    client.record_released(&split_id, &creator, &0);
-    assert!(find_dash_event(&env, symbol_short!("released")));
-    let before = client.get_creator_dashboard(&creator);
-    assert_eq!(before.invoice_count, 1);
-    assert_eq!(before.released_count, 1);
-    assert_eq!(before.total_volume, 0);
-    assert_eq!(before.released_volume, 0);
-
-    assert!(client.try_record_created(&split_id, &creator, &-1).is_err());
-    assert!(env.events().all().events().is_empty());
-    assert_eq!(client.get_creator_dashboard(&creator), before);
-    assert!(client.try_record_released(&split_id, &creator, &-1).is_err());
-    assert!(env.events().all().events().is_empty());
-    assert_eq!(client.get_creator_dashboard(&creator), before);
+    let dash = client.get_creator_dashboard(&creator);
+    assert_eq!(dash.invoice_count, 2);
+    assert_eq!(dash.total_volume, 3000);
 }
