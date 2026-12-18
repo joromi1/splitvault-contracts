@@ -204,3 +204,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-407 -->
 - #407: Emit trusted-caller events only for an effective membership change
+
+<!-- handsoff-issue-412 -->
+- #412: Allow a payer to withdraw a pending single-use invoice payment delegation
