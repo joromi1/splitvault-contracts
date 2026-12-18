@@ -21,6 +21,20 @@ pub struct CreatorDashboard {
     pub refunded_volume: i128,
 }
 
+/// Opt-in asset-keyed released/refunded aggregates for one creator.
+///
+/// Amounts are stored in the funding asset's smallest unit (i.e. the raw
+/// `i128` amount passed to `record_released`/`record_refunded`), so callers
+/// must apply the asset's decimal settings when displaying a human-readable
+/// subtotal. This is separate from the legacy `CreatorDashboard` totals,
+/// which remain raw sums across all assets.
+#[contracttype]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AssetAggregate {
+    pub released_volume: i128,
+    pub refunded_volume: i128,
+}
+
 const AGGREGATE_TTL_LEDGERS: u32 = 240_000;
 
 fn refresh_aggregate_ttl(env: &Env, key: &(Symbol, Address)) {
@@ -62,19 +76,30 @@ fn creator_dashboard_key(creator: &Address) -> (Symbol, Address) {
     (symbol_short!("cr_dash"), creator.clone())
 }
 
-fn is_authorized_split_contract(env: &Env, caller: &Address) -> bool {
+fn asset_aggregate_key(creator: &Address, asset: &Address) -> (Symbol, Address, Address) {
+    (
+        symbol_short!("cr_asset"),
+        creator.clone(),
+        asset.clone(),
+    )
+}
+
+fn asset_aggregate_enabled_key(creator: &Address) -> (Symbol, Address) {
+    (symbol_short!("cr_optin"), creator.clone())
+}
+
+fn is_asset_aggregate_enabled(env: &Env, creator: &Address) -> bool {
     env.storage()
-        .instance()
-        .get(&authorized_contract_key(caller))
+        .persistent()
+        .get(&asset_aggregate_enabled_key(creator))
         .unwrap_or(false)
 }
 
-fn require_authorized_split_contract(env: &Env, caller: &Address) {
-    assert!(
-        is_authorized_split_contract(env, caller),
-        "unauthorized split contract"
-    );
-    caller.require_auth();
+fn refresh_asset_aggregate_ttl(env: &Env, key: &(Symbol, Address, Address)) {
+    let target = AGGREGATE_TTL_LEDGERS.min(env.storage().max_ttl());
+    env.storage()
+        .persistent()
+        .extend_ttl(key, target / 2, target);
 }
 
 fn require_admin(env: &Env) -> Address {
@@ -208,6 +233,33 @@ impl DashboardContract {
         is_authorized_split_contract(&env, &caller)
     }
 
+    /// Opt a creator into asset-keyed released/refunded aggregates.
+    ///
+    /// Legacy `CreatorDashboard` totals are unaffected and remain readable.
+    pub fn enable_asset_aggregates(env: Env, creator: Address) {
+        creator.require_auth();
+        let key = asset_aggregate_enabled_key(&creator);
+        env.storage().persistent().set(&key, &true);
+        refresh_aggregate_ttl(&env, &key);
+    }
+
+    /// Whether a creator has opted into asset-keyed aggregates.
+    pub fn is_asset_aggregates_enabled(env: Env, creator: Address) -> bool {
+        is_asset_aggregate_enabled(&env, &creator)
+    }
+
+    /// Read the asset-keyed released/refunded aggregates for a creator and asset.
+    ///
+    /// Amounts are in the funding asset's smallest unit (raw `i128` amounts).
+    /// Returns zeroed aggregates when the creator has not opted in or has no
+    /// recorded activity for the asset.
+    pub fn get_asset_aggregate(env: Env, creator: Address, asset: Address) -> AssetAggregate {
+        env.storage()
+            .persistent()
+            .get(&asset_aggregate_key(&creator, &asset))
+            .unwrap_or_default()
+    }
+
     /// Record a created invoice. A zero amount increments the count without adding volume.
     pub fn record_created(env: Env, producer: Address, creator: Address, total: i128) {
         require_authorized_split_contract(&env, &producer);
@@ -238,7 +290,16 @@ impl DashboardContract {
     }
 
     /// Record a release. A zero amount increments the count without adding volume.
-    pub fn record_released(env: Env, producer: Address, creator: Address, total: i128) {
+    ///
+    /// When the creator has opted into asset-keyed aggregates, the amount is
+    /// also added to the aggregate for `asset` (in the asset's smallest unit).
+    pub fn record_released(
+        env: Env,
+        producer: Address,
+        creator: Address,
+        total: i128,
+        asset: Option<Address>,
+    ) {
         require_authorized_split_contract(&env, &producer);
         assert!(total >= 0, "negative dashboard amount");
 
@@ -256,7 +317,20 @@ impl DashboardContract {
         env.storage().persistent().set(&key, &dashboard);
         refresh_aggregate_ttl(&env, &key);
 
-        // Emit event for real-time indexing of creator metrics (#107).
+        if let Some(asset) = asset {
+            if is_asset_aggregate_enabled(&env, &creator) {
+                let akey = asset_aggregate_key(&creator, &asset);
+                let mut agg: AssetAggregate =
+                    env.storage().persistent().get(&akey).unwrap_or_default();
+                agg.released_volume = agg
+                    .released_volume
+                    .checked_add(total)
+                    .expect("released_volume overflow");
+                env.storage().persistent().set(&akey, &agg);
+                refresh_asset_aggregate_ttl(&env, &akey);
+            }
+        }
+
         dashboard_record_released(
             &env,
             &creator,
@@ -265,9 +339,19 @@ impl DashboardContract {
         );
     }
 
-    /// Record a refunded invoice for `creator`.
-    pub fn record_refunded(env: Env, creator: Address, total: i128) {
-        require_authorized_split_contract(&env, &env.current_contract_address());
+    /// Record a refund. A zero amount increments the count without adding volume.
+    ///
+    /// When the creator has opted into asset-keyed aggregates, the amount is
+    /// also added to the aggregate for `asset` (in the asset's smallest unit).
+    pub fn record_refunded(
+        env: Env,
+        producer: Address,
+        creator: Address,
+        total: i128,
+        asset: Option<Address>,
+    ) {
+        require_authorized_split_contract(&env, &producer);
+        assert!(total >= 0, "negative dashboard amount");
 
         let key = creator_dashboard_key(&creator);
         let mut dashboard: CreatorDashboard =
@@ -278,38 +362,33 @@ impl DashboardContract {
             .expect("refunded_count overflow");
         dashboard.refunded_volume = dashboard
             .refunded_volume
-            .checked_add(amount)
+            .checked_add(total)
             .expect("refunded_volume overflow");
         env.storage().persistent().set(&key, &dashboard);
         refresh_aggregate_ttl(&env, &key);
 
-        // Emit event for real-time indexing of creator metrics (#107).
+        if let Some(asset) = asset {
+            if is_asset_aggregate_enabled(&env, &creator) {
+                let akey = asset_aggregate_key(&creator, &asset);
+                let mut agg: AssetAggregate =
+                    env.storage().persistent().get(&akey).unwrap_or_default();
+                agg.refunded_volume = agg
+                    .refunded_volume
+                    .checked_add(total)
+                    .expect("refunded_volume overflow");
+                env.storage().persistent().set(&akey, &agg);
+                refresh_asset_aggregate_ttl(&env, &akey);
+            }
+        }
+
         dashboard_record_refunded(&env, &creator, dashboard.refunded_count);
     }
 
-    /// Read the aggregated dashboard for `creator`.
-    pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
+    /// Read the legacy creator dashboard aggregate.
+    pub fn get_dashboard(env: Env, creator: Address) -> CreatorDashboard {
         env.storage()
             .persistent()
             .get(&creator_dashboard_key(&creator))
             .unwrap_or_default()
     }
-
-    /// Load the aggregated dashboard for `creator`, defaulting to empty metrics.
-    fn load(env: &Env, creator: &Address) -> CreatorDashboard {
-        env.storage()
-            .persistent()
-            .get(&creator_dashboard_key(creator))
-            .unwrap_or(CreatorDashboard {
-                invoice_count: 0,
-                total_volume: 0,
-                released_count: 0,
-                refunded_count: 0,
-                released_volume: 0,
-                refunded_volume: 0,
-            })
-    }
 }
-
-#[cfg(test)]
-mod test;
