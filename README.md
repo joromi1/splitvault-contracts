@@ -201,3 +201,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-406 -->
 - #406: Expose current Split trusted-caller membership
+
+<!-- handsoff-issue-407 -->
+- #407: Emit trusted-caller events only for an effective membership change
