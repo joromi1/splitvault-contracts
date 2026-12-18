@@ -195,3 +195,15 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-405 -->
+- #405: Expose the current platform and creator volume milestone settings
+
+<!-- handsoff-issue-406 -->
+- #406: Expose current Split trusted-caller membership
+
+<!-- handsoff-issue-407 -->
+- #407: Emit trusted-caller events only for an effective membership change
+
+<!-- handsoff-issue-412 -->
+- #412: Allow a payer to withdraw a pending single-use invoice payment delegation
