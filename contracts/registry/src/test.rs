@@ -113,3 +113,32 @@ fn test_pause_boundary_registration_flow() {
     assert_eq!(contracts.len(), 1);
     assert_eq!(contracts.get(0).unwrap(), new_contract);
 }
+
+#[test]
+fn test_pause_events_only_on_state_change() {
+    let (env, client, _admin) = setup();
+
+    assert!(!client.is_paused());
+
+    // First pause transitions false -> true and emits one event.
+    client.pause();
+    assert!(client.is_paused());
+    let events_after_first_pause = env.events().all().len();
+    assert_eq!(events_after_first_pause, 1);
+
+    // Repeated pause is idempotent and emits no additional event.
+    client.pause();
+    assert!(client.is_paused());
+    assert_eq!(env.events().all().len(), events_after_first_pause);
+
+    // First unpause transitions true -> false and emits one event.
+    client.unpause();
+    assert!(!client.is_paused());
+    let events_after_first_unpause = env.events().all().len();
+    assert_eq!(events_after_first_unpause, events_after_first_pause + 1);
+
+    // Repeated unpause is idempotent and emits no additional event.
+    client.unpause();
+    assert!(!client.is_paused());
+    assert_eq!(env.events().all().len(), events_after_first_unpause);
+}

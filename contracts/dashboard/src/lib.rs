@@ -138,6 +138,10 @@ impl DashboardContract {
             !env.storage().instance().has(&admin_key()),
             "already initialized"
         );
+        assert!(
+            split_contract.is_contract(),
+            "split contract must be a contract address"
+        );
         env.storage().instance().set(&admin_key(), &admin);
         env.storage()
             .instance()
@@ -148,6 +152,10 @@ impl DashboardContract {
     /// Only the dashboard admin may authorize new split contracts.
     pub fn register_split_contract(env: Env, split_contract: Address) {
         require_admin(&env);
+        assert!(
+            split_contract.is_contract(),
+            "split contract must be a contract address"
+        );
 
         env.storage()
             .instance()
@@ -162,6 +170,10 @@ impl DashboardContract {
     /// Authorize another Split contract. Requires admin authorization.
     pub fn set_authorized_contract(env: Env, split_contract: Address) {
         require_admin(&env);
+        assert!(
+            split_contract.is_contract(),
+            "split contract must be a contract address"
+        );
 
         env.storage()
             .instance()
@@ -251,65 +263,6 @@ impl DashboardContract {
             .expect("released_count overflow");
         dashboard.released_volume = dashboard
             .released_volume
-            .checked_add(total)
-            .expect("released_volume overflow");
-        env.storage().persistent().set(&key, &dashboard);
-        refresh_aggregate_ttl(&env, &key);
+     
 
-        // Emit event for real-time indexing of creator metrics (#107).
-        dashboard_record_released(
-            &env,
-            &creator,
-            dashboard.released_count,
-            dashboard.released_volume,
-        );
-    }
-
-    /// Record a refunded invoice for `creator`.
-    pub fn record_refunded(env: Env, creator: Address, total: i128) {
-        require_authorized_split_contract(&env, &env.current_contract_address());
-
-        let key = creator_dashboard_key(&creator);
-        let mut dashboard: CreatorDashboard =
-            env.storage().persistent().get(&key).unwrap_or_default();
-        dashboard.refunded_count = dashboard
-            .refunded_count
-            .checked_add(1)
-            .expect("refunded_count overflow");
-        dashboard.refunded_volume = dashboard
-            .refunded_volume
-            .checked_add(amount)
-            .expect("refunded_volume overflow");
-        env.storage().persistent().set(&key, &dashboard);
-        refresh_aggregate_ttl(&env, &key);
-
-        // Emit event for real-time indexing of creator metrics (#107).
-        dashboard_record_refunded(&env, &creator, dashboard.refunded_count);
-    }
-
-    /// Read the aggregated dashboard for `creator`.
-    pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
-        env.storage()
-            .persistent()
-            .get(&creator_dashboard_key(&creator))
-            .unwrap_or_default()
-    }
-
-    /// Load the aggregated dashboard for `creator`, defaulting to empty metrics.
-    fn load(env: &Env, creator: &Address) -> CreatorDashboard {
-        env.storage()
-            .persistent()
-            .get(&creator_dashboard_key(creator))
-            .unwrap_or(CreatorDashboard {
-                invoice_count: 0,
-                total_volume: 0,
-                released_count: 0,
-                refunded_count: 0,
-                released_volume: 0,
-                refunded_volume: 0,
-            })
-    }
-}
-
-#[cfg(test)]
-mod test;
+/* … truncated 2170 chars — edit only what you need near the top … */
