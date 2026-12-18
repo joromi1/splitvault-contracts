@@ -1175,6 +1175,34 @@ Returns the linked dashboard contract address, if configured.
 
 See [Pause & Circuit Breaker](#pause--circuit-breaker).
 
+### `get_completion_proof`
+
+```rust
+pub fn get_completion_proof(env: Env, invoice_id: u64) -> CompletionProof
+```
+
+Generates a completion proof for a finalized (`Released` or `Refunded`) invoice.
+
+- **Commitment hash (`v2`):** `SHA-256(0x02 || invoice_id (u64 BE) || funded (i128 BE) || status_byte (u8))` (26 bytes), preserving the full 128-bit `funded` value. Already-consumed legacy `v1` proofs used the unversioned 17-byte preimage `invoice_id (u64 BE) || (funded as u64).to_be_bytes() || status_byte (u8)`.
+- **Timestamp semantics:** `CompletionProof.timestamp` is sampled from `env.ledger().timestamp()` on every read (**observation time**, not the historical settlement timestamp) and is **not** covered by `hash`. Reading the same finalized invoice at two different ledger timestamps produces identical `id`, `status`, `funded`, and `hash` values while updating `timestamp`.
+
+### `get_dispute` / `get_dispute_record`
+
+```rust
+pub fn get_dispute(env: Env, invoice_id: u64) -> Option<DisputeRecord>
+pub fn get_dispute_record(env: Env, invoice_id: u64) -> Option<DisputeRecord>
+```
+
+Returns the dispute record for `invoice_id`, or `None` if no dispute exists. `get_dispute` is the preferred canonical entry point; `get_dispute_record` is a backwards-compatible alias sharing the exact same storage read path.
+
+### `update_metadata_hash`
+
+```rust
+pub fn update_metadata_hash(env: Env, invoice_id: u64, creator: Address, new_hash: BytesN<32>)
+```
+
+Updates the off-chain metadata hash for an invoice (creator-only, contract unpaused). Metadata is strictly read-only once an invoice reaches any terminal status (`Released`, `Refunded`, `Cancelled`, `Expired`, `Finalised`, `Deleted`) or has been archived; attempts on finalized or archived invoices fail with `ContractError::InvalidStatus`.
+
 ---
 
 *This document reflects the contract as of Wave 6 (commit `7942de8`). Update this file when new entry points are added.*

@@ -321,12 +321,29 @@ pub struct Recipient {
     pub token: Address,
 }
 
+/// Proof snapshot for a finalized (`Released` or `Refunded`) invoice.
+///
+/// # Commitment Hash (v2)
+///
+/// `hash` is `SHA-256(0x02 || id.to_be_bytes() || funded.to_be_bytes() || status_byte)`
+/// (26 bytes total), preserving the full 128-bit width of `funded`.
+///
+/// Legacy v1 proofs (prior to #351) hashed a 17-byte unversioned preimage
+/// `id.to_be_bytes() || (funded as u64).to_be_bytes() || status_byte`.
+///
+/// # Observation Timestamp
+///
+/// `timestamp` is sampled from `env.ledger().timestamp()` on every read
+/// (observation time, **not** the historical settlement timestamp) and is
+/// intentionally excluded from `hash` so `id`, `status`, `funded`, and `hash`
+/// remain stable across repeated reads.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct CompletionProof {
     pub id: u64,
     pub status: InvoiceStatus,
     pub funded: i128,
+    /// Ledger timestamp sampled at read time (observation time, not covered by `hash`).
     pub timestamp: u64,
     pub hash: BytesN<32>,
 }

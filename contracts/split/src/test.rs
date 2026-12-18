@@ -10960,3 +10960,163 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_completion_proof_v2_preserves_full_i128_and_observation_timestamp() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let large_a: i128 = (u64::MAX as i128) + 100;
+    let large_b: i128 = (u64::MAX as i128) * 2 + 100; // same low 64 bits as large_a if truncated!
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &(large_a + large_b + 500));
+    env.ledger().set_timestamp(1_000);
+
+    let id_ordinary = make_invoice(&env, &c, &creator, &recipient, 500, &token_id, 9_999);
+    c.pay(&payer, &id_ordinary, &500_i128, &0_u64, &false, &false, &None);
+
+    let id_a = make_invoice(&env, &c, &creator, &recipient, large_a, &token_id, 9_999);
+    c.pay(&payer, &id_a, &large_a, &0_u64, &false, &false, &None);
+
+    let id_b = make_invoice(&env, &c, &creator, &recipient, large_b, &token_id, 9_999);
+    c.pay(&payer, &id_b, &large_b, &0_u64, &false, &false, &None);
+
+    let proof_ord_t1 = c.get_completion_proof(&id_ordinary);
+    assert_eq!(proof_ord_t1.funded, 500);
+    assert_eq!(proof_ord_t1.timestamp, 1_000);
+
+    let mut expected_preimage = [0u8; 26];
+    expected_preimage[0] = 2u8;
+    expected_preimage[1..9].copy_from_slice(&id_ordinary.to_be_bytes());
+    expected_preimage[9..25].copy_from_slice(&500_i128.to_be_bytes());
+    expected_preimage[25] = 1u8; // InvoiceStatus::Released
+    let expected_hash: BytesN<32> = env
+        .crypto()
+        .sha256(&Bytes::from_array(&env, &expected_preimage))
+        .into();
+    assert_eq!(proof_ord_t1.hash, expected_hash);
+
+    // Issue #352: reading at a later timestamp updates only observation timestamp.
+    env.ledger().set_timestamp(2_500);
+    let proof_ord_t2 = c.get_completion_proof(&id_ordinary);
+    assert_eq!(proof_ord_t2.id, proof_ord_t1.id);
+    assert_eq!(proof_ord_t2.status, proof_ord_t1.status);
+    assert_eq!(proof_ord_t2.funded, proof_ord_t1.funded);
+    assert_eq!(proof_ord_t2.hash, proof_ord_t1.hash);
+    assert_eq!(proof_ord_t2.timestamp, 2_500);
+
+    // Issue #351: values above u64::MAX preserve full 128-bit width in hash.
+    let proof_a = c.get_completion_proof(&id_a);
+    let proof_b = c.get_completion_proof(&id_b);
+    assert_eq!(proof_a.funded, large_a);
+    assert_eq!(proof_b.funded, large_b);
+    assert_ne!(proof_a.hash, proof_b.hash);
+}
+
+#[test]
+fn test_update_metadata_hash_readonly_across_terminal_and_archived_states() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    let hash1 = BytesN::from_array(&env, &[1u8; 32]);
+    let hash2 = BytesN::from_array(&env, &[2u8; 32]);
+
+    // Pending: metadata update succeeds.
+    let id_released = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 5_000);
+    c.update_metadata_hash(&id_released, &creator, &hash1);
+    assert_eq!(c.get_invoice(&id_released).metadata_hash, Some(hash1.clone()));
+
+    // Released (and archived): update fails with ContractError::InvalidStatus.
+    c.pay(&payer, &id_released, &100_i128, &0_u64, &false, &false, &None);
+    let audit_before_rel = c.get_audit_log(&id_released).len();
+    assert_eq!(
+        c.try_update_metadata_hash(&id_released, &creator, &hash2)
+            .unwrap_err(),
+        Ok(ContractError::InvalidStatus.into())
+    );
+    assert_eq!(c.get_invoice(&id_released).metadata_hash, Some(hash1.clone()));
+    assert_eq!(c.get_audit_log(&id_released).len(), audit_before_rel);
+
+    c.archive_invoice(&id_released);
+    assert_eq!(
+        c.try_update_metadata_hash(&id_released, &creator, &hash2)
+            .unwrap_err(),
+        Ok(ContractError::InvalidStatus.into())
+    );
+
+    // Refunded: update fails with ContractError::InvalidStatus.
+    let id_refunded = make_invoice(&env, &c, &creator, &recipient, 200, &token_id, 2_000);
+    c.update_metadata_hash(&id_refunded, &creator, &hash1);
+    c.pay(&payer, &id_refunded, &50_i128, &0_u64, &false, &false, &None);
+    env.ledger().set_timestamp(3_000);
+    c.refund(&id_refunded);
+    let audit_before_ref = c.get_audit_log(&id_refunded).len();
+    assert_eq!(
+        c.try_update_metadata_hash(&id_refunded, &creator, &hash2)
+            .unwrap_err(),
+        Ok(ContractError::InvalidStatus.into())
+    );
+    assert_eq!(c.get_invoice(&id_refunded).metadata_hash, Some(hash1.clone()));
+    assert_eq!(c.get_audit_log(&id_refunded).len(), audit_before_ref);
+
+    // Cancelled: update fails with ContractError::InvalidStatus.
+    env.ledger().set_sequence_number(50_000);
+    let id_cancelled = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    c.update_metadata_hash(&id_cancelled, &creator, &hash1);
+    c.cancel_invoice(&creator, &id_cancelled);
+    assert_eq!(
+        c.try_update_metadata_hash(&id_cancelled, &creator, &hash2)
+            .unwrap_err(),
+        Ok(ContractError::InvalidStatus.into())
+    );
+    assert_eq!(c.get_invoice(&id_cancelled).metadata_hash, Some(hash1));
+}
+
+#[test]
+fn test_dispute_getters_share_results_across_missing_open_and_resolved() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let admin = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &500);
+    env.ledger().set_timestamp(1_000);
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 200, &token_id, 9_000);
+
+    // Missing dispute: both getters return None.
+    assert!(c.get_dispute(&id).is_none());
+    assert!(c.get_dispute_record(&id).is_none());
+
+    // Open dispute: both getters return identical active record.
+    c.pay(&payer, &id, &100_i128, &0_u64, &false, &false, &None);
+    let reason = BytesN::from_array(&env, &[9u8; 32]);
+    c.raise_invoice_dispute(&id, &payer, &reason);
+
+    let open_a = c.get_dispute(&id).expect("dispute should exist");
+    let open_b = c.get_dispute_record(&id).expect("dispute record should exist");
+    assert_eq!(open_a.reason_hash, open_b.reason_hash);
+    assert_eq!(open_a.raised_at, open_b.raised_at);
+    assert_eq!(open_a.status, open_b.status);
+    assert_eq!(open_a.dispute_timeout_ledgers, open_b.dispute_timeout_ledgers);
+    assert_eq!(open_a.dispute_opened_ledger, open_b.dispute_opened_ledger);
+
+    // Resolved dispute: both getters return identical resolved record.
+    c.resolve_invoice_dispute(&id, &admin, &DisputeOutcome::Refund);
+    let res_a = c.get_dispute(&id).expect("resolved dispute should exist");
+    let res_b = c.get_dispute_record(&id).expect("resolved dispute record should exist");
+    assert_eq!(res_a.reason_hash, res_b.reason_hash);
+    assert_eq!(res_a.status, res_b.status);
+    assert_eq!(res_a.raised_at, res_b.raised_at);
+}

@@ -9704,11 +9704,20 @@ impl SplitContract {
             invoice.creator == creator,
             "only creator can update metadata hash"
         );
-        // Reject updates on finalised or cancelled invoices.
-        assert!(
-            invoice.status != InvoiceStatus::Released && invoice.status != InvoiceStatus::Cancelled,
-            "cannot update metadata hash on finalised or cancelled invoice"
+        // Issue #353: keep settlement/archive metadata strictly read-only after
+        // any terminal state or archival.
+        let is_terminal = matches!(
+            invoice.status,
+            InvoiceStatus::Released
+                | InvoiceStatus::Refunded
+                | InvoiceStatus::Cancelled
+                | InvoiceStatus::Expired
+                | InvoiceStatus::Finalised
+                | InvoiceStatus::Deleted
         );
+        if is_terminal || Self::is_archived(env.clone(), invoice_id) {
+            panic_with_error!(&env, ContractError::InvalidStatus);
+        }
 
         let old_hash: Option<BytesN<32>> = env
             .storage()
@@ -14022,7 +14031,24 @@ impl SplitContract {
         get_global_nonce_internal(&env, &caller)
     }
 
-    /// Generate a completion proof for a finalized invoice.
+    /// Generate a completion proof for a finalized (`Released` or `Refunded`) invoice.
+    ///
+    /// # Commitment encoding (v2 — Issue #351)
+    ///
+    /// `hash` is computed over the versioned 26-byte preimage:
+    /// `0x02 (1B) || invoice_id.to_be_bytes() (8B) || funded.to_be_bytes() (16B) || status_byte (1B)`.
+    /// This encodes the full 128-bit `funded` amount without truncation. Verifiers
+    /// that must remain compatible with already-consumed v1 proofs can check v2 first
+    /// and fall back to the legacy 17-byte v1 preimage
+    /// `invoice_id.to_be_bytes() || (funded as u64).to_be_bytes() || status_byte`
+    /// for historical records where `0 <= funded <= u64::MAX`.
+    ///
+    /// # Timestamp semantics (Issue #352)
+    ///
+    /// `CompletionProof.timestamp` is the ledger timestamp sampled at read
+    /// (observation) time and is **not** included in `hash`. Repeated reads of
+    /// the same finalized invoice at different ledgers return identical `id`,
+    /// `status`, `funded`, and `hash` values while updating `timestamp`.
     pub fn get_completion_proof(env: Env, invoice_id: u64) -> CompletionProof {
         let invoice = load_invoice(&env, invoice_id);
 
@@ -14044,10 +14070,12 @@ impl SplitContract {
             InvoiceStatus::PayoutInProgress => 9u8,
         };
 
-        let mut preimage = [0u8; 17];
-        preimage[..8].copy_from_slice(&invoice_id.to_be_bytes());
-        preimage[8..16].copy_from_slice(&(invoice.funded as u64).to_be_bytes());
-        preimage[16] = status_byte;
+        const COMPLETION_PROOF_V2: u8 = 2u8;
+        let mut preimage = [0u8; 26];
+        preimage[0] = COMPLETION_PROOF_V2;
+        preimage[1..9].copy_from_slice(&invoice_id.to_be_bytes());
+        preimage[9..25].copy_from_slice(&invoice.funded.to_be_bytes());
+        preimage[25] = status_byte;
 
         let bytes = Bytes::from_array(&env, &preimage);
         let hash = env.crypto().sha256(&bytes);
@@ -15632,20 +15660,24 @@ impl SplitContract {
         true
     }
 
-    /// Return the dispute record for an invoice, or None if no dispute exists.
-    pub fn get_dispute(env: Env, invoice_id: u64) -> Option<DisputeRecord> {
+    /// Shared internal read path for dispute records (Issue #354).
+    fn read_dispute_record(env: &Env, invoice_id: u64) -> Option<DisputeRecord> {
         env.storage()
             .persistent()
             .get(&dispute_record_key(invoice_id))
     }
 
-    /// Issue #679: Return the dispute record for an invoice, or None if no
-    /// dispute exists. Equivalent to `get_dispute`, named to match the
-    /// `DisputeRecord` type it returns.
+    /// Return the dispute record for an invoice, or `None` if no dispute exists.
+    ///
+    /// Preferred canonical entry point; [`Self::get_dispute_record`] delegates here.
+    pub fn get_dispute(env: Env, invoice_id: u64) -> Option<DisputeRecord> {
+        Self::read_dispute_record(&env, invoice_id)
+    }
+
+    /// Issue #679 / #354: Backwards-compatible alias for [`Self::get_dispute`].
+    /// Delegates to the same underlying read path so both entry points stay in lockstep.
     pub fn get_dispute_record(env: Env, invoice_id: u64) -> Option<DisputeRecord> {
-        env.storage()
-            .persistent()
-            .get(&dispute_record_key(invoice_id))
+        Self::read_dispute_record(&env, invoice_id)
     }
 
     // -----------------------------------------------------------------------
