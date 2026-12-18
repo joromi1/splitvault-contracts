@@ -201,3 +201,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-409 -->
 - #409: Assert channel settlement clears balances and allows a fresh channel
+
+<!-- handsoff-issue-414 -->
+- #414: Pin release-tranche accumulator behavior when two tranches unlock together
