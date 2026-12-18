@@ -2282,6 +2282,134 @@ fn test_batch_create_with_invalid_item_rejected() {
 }
 
 // ---------------------------------------------------------------------------
+// #423: rejected invoice batches roll back IDs, fees, storage, and events
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_rejected_create_invoices_batch_rolls_back_ids_and_fees() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let treasury = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&creator, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    c.initialize(
+        &admin, &25_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    let id0 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_999);
+    assert_eq!(id0, 1);
+    assert_eq!(tk.balance(&creator), 975);
+    assert_eq!(tk.balance(&treasury), 25);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    let valid_params = types::CreateInvoiceParams {
+        recipients,
+        amounts,
+        token: token_id.clone(),
+        deadline: 9_999,
+    };
+
+    let mut bad_recipients = Vec::new(&env);
+    bad_recipients.push_back(recipient.clone());
+    let mut bad_amounts = Vec::new(&env);
+    bad_amounts.push_back(100_i128);
+    let invalid_params = types::CreateInvoiceParams {
+        recipients: bad_recipients,
+        amounts: bad_amounts,
+        token: token_id.clone(),
+        deadline: 500,
+    };
+
+    let mut invoices = Vec::new(&env);
+    invoices.push_back(valid_params);
+    invoices.push_back(invalid_params);
+
+    assert!(c.try_create_invoices_batch(&creator, &invoices).is_err());
+    assert_eq!(tk.balance(&creator), 975);
+    assert_eq!(tk.balance(&treasury), 25);
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(c.try_get_invoice(&(id0 + 1)).is_err());
+    assert!(c.try_get_invoice(&(id0 + 2)).is_err());
+
+    let next_id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_999);
+    assert_eq!(next_id, id0 + 1);
+    assert_eq!(tk.balance(&creator), 950);
+    assert_eq!(tk.balance(&treasury), 50);
+}
+
+#[test]
+fn test_rejected_create_batch_rolls_back_ids_and_fees() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let treasury = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&creator, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    c.initialize(
+        &admin, &25_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    let id0 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_999);
+    assert_eq!(id0, 1);
+    assert_eq!(tk.balance(&creator), 975);
+    assert_eq!(tk.balance(&treasury), 25);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    let valid_params = types::CreateInvoiceParams {
+        recipients,
+        amounts,
+        token: token_id.clone(),
+        deadline: 9_999,
+    };
+
+    let mut bad_recipients = Vec::new(&env);
+    bad_recipients.push_back(recipient.clone());
+    let mut bad_amounts = Vec::new(&env);
+    bad_amounts.push_back(0_i128);
+    let invalid_params = types::CreateInvoiceParams {
+        recipients: bad_recipients,
+        amounts: bad_amounts,
+        token: token_id.clone(),
+        deadline: 9_999,
+    };
+
+    let mut invoices = Vec::new(&env);
+    invoices.push_back(valid_params);
+    invoices.push_back(invalid_params);
+
+    assert!(c.try_create_batch(&creator, &invoices).is_err());
+    assert_eq!(tk.balance(&creator), 975);
+    assert_eq!(tk.balance(&treasury), 25);
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(c.try_get_invoice(&(id0 + 1)).is_err());
+    assert!(c.try_get_invoice(&(id0 + 2)).is_err());
+
+    let next_id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_999);
+    assert_eq!(next_id, id0 + 1);
+    assert_eq!(tk.balance(&creator), 950);
+    assert_eq!(tk.balance(&treasury), 50);
+}
+
+// ---------------------------------------------------------------------------
 // Rollover invoice
 // ---------------------------------------------------------------------------
 

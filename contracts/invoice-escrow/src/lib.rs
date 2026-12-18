@@ -658,6 +658,7 @@ impl InvoiceEscrowContract {
     ///   was marked refunded and this batch has no outstanding deposits.
     /// * [`Error::DeadlineNotPassed`]  — Deadline has not expired yet.
     /// * [`Error::RefundBatchTooLarge`] — `payers` exceeds [`MAX_REFUND_BATCH`].
+    /// * [`Error::RefundExceedsLiability`] — Batch refunds exceed `funded_amount`.
     /// * [`Error::Reentrancy`]         — Reentrant call detected.
     pub fn refund(env: Env, invoice_id: u64, payers: Vec<Address>) -> Result<(), Error> {
         acquire_lock(&env)?;
@@ -683,6 +684,10 @@ impl InvoiceEscrowContract {
             release_lock(&env);
             return Err(Error::DeadlineNotPassed);
         }
+        if invoice.funded_amount < 0 {
+            release_lock(&env);
+            return Err(Error::RefundExceedsLiability);
+        }
 
         let token_client = token::Client::new(&env, &invoice.token);
         let mut refunded_total: i128 = 0;
@@ -694,13 +699,20 @@ impl InvoiceEscrowContract {
                 .get(&deposit_key(invoice_id, &payer))
                 .unwrap_or(0);
             if amount > 0 {
+                let remaining = match invoice.funded_amount.checked_sub(amount) {
+                    Some(rem) if rem >= 0 => rem,
+                    _ => {
+                        release_lock(&env);
+                        return Err(Error::RefundExceedsLiability);
+                    }
+                };
                 env.storage()
                     .persistent()
                     .remove(&deposit_key(invoice_id, &payer));
                 token_client.transfer(&env.current_contract_address(), &payer, &amount);
                 // Issue #42: decrement funded_amount so the contract tracks
                 // how much remains to be refunded across batches.
-                invoice.funded_amount = invoice.funded_amount.saturating_sub(amount);
+                invoice.funded_amount = remaining;
                 refunded_total = refunded_total.saturating_add(amount);
                 refunded_deposit = true;
                 emit_refunded(&env, invoice_id, &payer, amount);

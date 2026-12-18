@@ -1638,3 +1638,140 @@ fn test_deposit_over_funded() {
     assert_eq!(balances.balance(&contract_id), 1_000_000);
     assert_eq!(balances.balance(&creator), 0);
 }
+
+// ---------------------------------------------------------------------------
+// #421: invalid create_invoice preserves next invoice ID and emits no event
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_invalid_create_invoice_preserves_next_id_and_emits_no_event() {
+    let (env, contract_id) = setup();
+    let client = InvoiceEscrowContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let token = create_token(&env, &admin);
+
+    client.initialize(&admin);
+    env.ledger().set_timestamp(1_000);
+
+    let id0 = client.create_invoice(&creator, &token, &1_000_000, &2_000);
+    assert_eq!(id0, 0);
+    assert_eq!(env.events().all().events().len(), 1);
+
+    // Zero amount
+    assert_eq!(
+        client.try_create_invoice(&creator, &token, &0, &2_000),
+        Err(Ok(Error::InvalidTotalAmount))
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(matches!(
+        client.try_get_invoice(&1),
+        Err(Ok(Error::InvoiceNotFound))
+    ));
+
+    // Negative amount
+    assert_eq!(
+        client.try_create_invoice(&creator, &token, &-500, &2_000),
+        Err(Ok(Error::InvalidTotalAmount))
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(matches!(
+        client.try_get_invoice(&1),
+        Err(Ok(Error::InvoiceNotFound))
+    ));
+
+    // Past deadline
+    assert_eq!(
+        client.try_create_invoice(&creator, &token, &1_000_000, &999),
+        Err(Ok(Error::DeadlinePassed))
+    );
+    assert_eq!(env.events().all().events().len(), 0);
+    assert!(matches!(
+        client.try_get_invoice(&1),
+        Err(Ok(Error::InvoiceNotFound))
+    ));
+
+    // Next valid invoice gets the consecutive ID 1 and emits its creation event.
+    let id1 = client.create_invoice(&creator, &token, &2_000_000, &3_000);
+    assert_eq!(id1, id0 + 1);
+    let events = env.events().all();
+    assert_eq!(events.events().len(), 1);
+    let topics = xdr_event_topics(&env, events.events().first().unwrap()).unwrap();
+    let topic_id: u64 =
+        <u64 as soroban_sdk::TryFromVal<Env, Val>>::try_from_val(&env, &topics.get_unchecked(2))
+            .unwrap();
+    assert_eq!(topic_id, id1);
+}
+
+// ---------------------------------------------------------------------------
+// #422: reject escrow refund batches that exceed invoice liability
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_refund_rejects_inconsistent_liability_and_rolls_back() {
+    let (env, contract_id) = setup();
+    let client = InvoiceEscrowContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let payer1 = Address::generate(&env);
+    let payer2 = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    let deposit = 5_000_000;
+    mint(&env, &token, &admin, &payer1, deposit);
+    mint(&env, &token, &admin, &payer2, deposit);
+
+    client.initialize(&admin);
+    let id = client.create_invoice(&creator, &token, &(3 * deposit), &100);
+    client.deposit(&payer1, &id, &deposit);
+    client.deposit(&payer2, &id, &deposit);
+    env.ledger().set_timestamp(200);
+
+    // Legacy-state fixture: funded_amount is smaller than recorded deposits.
+    env.as_contract(&contract_id, || {
+        let mut invoice = super::get_invoice(&env, id).unwrap();
+        invoice.funded_amount = deposit + 2_000_000; // 7_000_000 < 10_000_000
+        super::save_invoice(&env, id, &invoice);
+    });
+
+    let batch = soroban_sdk::vec![&env, payer1.clone(), payer2.clone()];
+    assert_eq!(
+        client.try_refund(&id, &batch),
+        Err(Ok(Error::RefundExceedsLiability))
+    );
+
+    // Verify full rollback: no transfers, no deposit removals, no events, no state mutation.
+    let balances = token::Client::new(&env, &token);
+    assert_eq!(env.events().all().events().len(), 0);
+    assert_eq!(client.get_invoice(&id).funded_amount, deposit + 2_000_000);
+    assert_eq!(client.get_invoice(&id).status, EscrowStatus::Active);
+    assert_eq!(client.get_deposit(&id, &payer1), deposit);
+    assert_eq!(client.get_deposit(&id, &payer2), deposit);
+    assert_eq!(balances.balance(&contract_id), 2 * deposit);
+    assert_eq!(balances.balance(&payer1), 0);
+    assert_eq!(balances.balance(&payer2), 0);
+
+    // Negative funded_amount in legacy state is also rejected.
+    env.as_contract(&contract_id, || {
+        let mut invoice = super::get_invoice(&env, id).unwrap();
+        invoice.funded_amount = -1;
+        super::save_invoice(&env, id, &invoice);
+    });
+    assert_eq!(
+        client.try_refund(&id, &batch),
+        Err(Ok(Error::RefundExceedsLiability))
+    );
+
+    // Restore consistent funded_amount and verify it reaches exactly zero.
+    env.as_contract(&contract_id, || {
+        let mut invoice = super::get_invoice(&env, id).unwrap();
+        invoice.funded_amount = 2 * deposit;
+        super::save_invoice(&env, id, &invoice);
+    });
+    client.refund(&id, &batch);
+    let final_invoice = client.get_invoice(&id);
+    assert_eq!(final_invoice.funded_amount, 0);
+    assert_eq!(final_invoice.status, EscrowStatus::Refunded);
+    assert_eq!(balances.balance(&contract_id), 0);
+    assert_eq!(balances.balance(&payer1), deposit);
+    assert_eq!(balances.balance(&payer2), deposit);
+}

@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -17,6 +18,12 @@ SPEC = importlib.util.spec_from_file_location(
 )
 WASM_SIZES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WASM_SIZES)
+
+ABI_SPEC = importlib.util.spec_from_file_location(
+    "abi_diff", SCRIPTS / "abi-diff-report.py"
+)
+ABI_DIFF = importlib.util.module_from_spec(ABI_SPEC)
+ABI_SPEC.loader.exec_module(ABI_DIFF)
 
 
 class SizeReportTests(unittest.TestCase):
@@ -172,6 +179,135 @@ exit "$SYNTHETIC_EXIT"
                 root, result = self.run_target(0, seed)
                 self.assertEqual(result.returncode, 2)
                 self.assertFalse((root / "calls").exists())
+
+
+def _xdr_str(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    pad = (-len(raw)) & 3
+    return struct.pack(">I", len(raw)) + raw + (b"\x00" * pad)
+
+
+def _xdr_fn(name: str, inputs: list[tuple[str, int]], output_tag: int) -> bytes:
+    out = [struct.pack(">I", 0), _xdr_str(""), _xdr_str(name), struct.pack(">I", len(inputs))]
+    for arg_name, arg_tag in inputs:
+        out.extend([_xdr_str(""), _xdr_str(arg_name), struct.pack(">I", arg_tag)])
+    out.extend([struct.pack(">I", 1), struct.pack(">I", output_tag)])
+    return b"".join(out)
+
+
+def _xdr_struct(name: str, fields: list[tuple[str, int]]) -> bytes:
+    out = [
+        struct.pack(">I", 1),
+        _xdr_str(""),
+        _xdr_str(""),
+        _xdr_str(name),
+        struct.pack(">I", len(fields)),
+    ]
+    for fname, ftag in fields:
+        out.extend([_xdr_str(""), _xdr_str(fname), struct.pack(">I", ftag)])
+    return b"".join(out)
+
+
+def _wrap_wasm_custom_section(section_name: str, payload: bytes) -> bytes:
+    name_bytes = section_name.encode("utf-8")
+    body = bytes([len(name_bytes)]) + name_bytes + payload
+
+    def uleb128(n: int) -> bytes:
+        buf = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            if n:
+                buf.append(b | 0x80)
+            else:
+                buf.append(b)
+                return bytes(buf)
+
+    return b"\x00asm\x01\x00\x00\x00\x00" + uleb128(len(body)) + body
+
+
+class AbiDiffReportTests(unittest.TestCase):
+    def _write_pkg(self, root: Path, pkg_name: str, artifact_name: str, wasm_bytes: bytes):
+        out = root / "target/wasm32-unknown-unknown/release"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"{artifact_name}.wasm").write_bytes(wasm_bytes)
+        return {
+            "workspace_members": [pkg_name],
+            "packages": [
+                {
+                    "id": pkg_name,
+                    "name": pkg_name,
+                    "targets": [
+                        {"name": artifact_name, "crate_types": ["cdylib"]},
+                    ],
+                }
+            ],
+        }
+
+    def test_identical_builds_report_unchanged(self):
+        spec = _xdr_fn("create_invoice", [("amount", 11)], 6) + _xdr_struct(
+            "EscrowInvoice", [("total_amount", 11)]
+        )
+        wasm = _wrap_wasm_custom_section("contractspecv0", spec)
+        with tempfile.TemporaryDirectory() as tmp:
+            base_root = Path(tmp) / "base"
+            pr_root = Path(tmp) / "pr"
+            base_meta = self._write_pkg(base_root, "invoice-escrow", "invoice_escrow", wasm)
+            pr_meta = self._write_pkg(pr_root, "invoice-escrow", "invoice_escrow", wasm)
+            with unittest.mock.patch.object(
+                ABI_DIFF.subprocess,
+                "check_output",
+                side_effect=[json.dumps(base_meta), json.dumps(pr_meta)],
+            ):
+                base_specs = ABI_DIFF.load_workspace_specs(
+                    base_root, base_root / "target", "wasm32-unknown-unknown"
+                )
+                pr_specs = ABI_DIFF.load_workspace_specs(
+                    pr_root, pr_root / "target", "wasm32-unknown-unknown"
+                )
+        report, has_changes = ABI_DIFF.format_report(base_specs, pr_specs, "base-sha")
+        self.assertFalse(has_changes)
+        self.assertIn("| `invoice-escrow` | `invoice_escrow.wasm` |", report)
+        self.assertIn("| +0/-0/0 | +0/-0/0 | unchanged |", report)
+        self.assertIn("No public contract ABI changes detected.", report)
+
+    def test_signature_and_type_changes_report_per_package_diff(self):
+        base_spec = _xdr_fn("create_invoice", [("amount", 11)], 6) + _xdr_struct(
+            "EscrowInvoice", [("total_amount", 11)]
+        )
+        pr_spec = _xdr_fn("create_invoice", [("amount", 10)], 6) + _xdr_struct(
+            "EscrowInvoice", [("total_amount", 10)]
+        )
+        base_wasm = _wrap_wasm_custom_section("contractspecv0", base_spec)
+        pr_wasm = _wrap_wasm_custom_section("contractspecv0", pr_spec)
+        with tempfile.TemporaryDirectory() as tmp:
+            base_root = Path(tmp) / "base"
+            pr_root = Path(tmp) / "pr"
+            base_meta = self._write_pkg(base_root, "invoice-escrow", "invoice_escrow", base_wasm)
+            pr_meta = self._write_pkg(pr_root, "invoice-escrow", "invoice_escrow", pr_wasm)
+            with unittest.mock.patch.object(
+                ABI_DIFF.subprocess,
+                "check_output",
+                side_effect=[json.dumps(base_meta), json.dumps(pr_meta)],
+            ):
+                base_specs = ABI_DIFF.load_workspace_specs(
+                    base_root, base_root / "target", "wasm32-unknown-unknown"
+                )
+                pr_specs = ABI_DIFF.load_workspace_specs(
+                    pr_root, pr_root / "target", "wasm32-unknown-unknown"
+                )
+        report, has_changes = ABI_DIFF.format_report(base_specs, pr_specs, "base-sha")
+        self.assertTrue(has_changes)
+        self.assertIn("| +0/-0/1 | +0/-0/1 | changed |", report)
+        self.assertIn("### `invoice-escrow` (`invoice_escrow.wasm`)", report)
+        self.assertIn(
+            "`~ method create_invoice`: `fn create_invoice(amount: i128) -> u64` -> `fn create_invoice(amount: u128) -> u64`",
+            report,
+        )
+        self.assertIn(
+            "`~ type EscrowInvoice`: `struct EscrowInvoice { total_amount: i128 }` -> `struct EscrowInvoice { total_amount: u128 }`",
+            report,
+        )
 
 
 if __name__ == "__main__":

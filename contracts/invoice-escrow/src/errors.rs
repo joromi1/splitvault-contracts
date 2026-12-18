@@ -60,4 +60,7 @@ pub enum Error {
     /// preserved in history. This error is returned when the entry is not in
     /// that upheld state.
     BlacklistNotUpheld = 24,
+    /// A refund batch would reduce `funded_amount` below zero due to
+    /// inconsistent invoice and deposit records.
+    RefundExceedsLiability = 25,
 }
