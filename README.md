@@ -135,6 +135,57 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
+## Admin Multisig Action Queue
+
+In addition to the direct pause and timelock entry points, the Split contract
+exposes a separate multisig action queue for administrative changes. Clients
+should use this queue when an admin action must be confirmed by multiple
+authorized signers before it takes effect.
+
+### Supported actions
+
+Actions are proposed as an `AdminAction` value and are identified by an
+action ID derived from the proposal contents (the action kind and its
+parameters). The queue supports the administrative operations exposed by the
+contract, including pause/unpause and timelock configuration changes. Because
+the action ID is deterministic for a given action payload, clients can compute
+it locally from the same payload they pass to `propose_admin_action`, or look
+it up from the proposal returned by the getter.
+
+### Lifecycle
+
+1. **Propose** — an authorized signer calls `propose_admin_action` with the
+action payload. The contract stores the proposal as pending, records the
+proposer as the first approval, and emits a proposal event containing the
+action ID.
+2. **Approve** — other authorized signers call `approve_admin_action` with the
+action ID. Each signer may approve a given action only once; duplicate
+approvals from the same address are rejected. Approvals are counted against
+the configured multisig quorum threshold.
+3. **Execute** — once the number of distinct authorized signer approvals
+reaches the quorum threshold, the action becomes executable. Execution
+applies the action and marks the proposal as executed so it cannot be
+replayed.
+
+A proposal below quorum remains pending and has no effect on contract state.
+
+### Checking pending vs. executed
+
+`get_pending_admin_action` returns the pending proposal for an action ID (or
+`None` once it has been executed or does not exist). Clients can therefore
+determine status by:
+
+- calling `get_pending_admin_action(action_id)` — a returned proposal means the
+action is still pending and awaiting approvals; `None` means it is either
+executed or was never proposed;
+- inspecting the emitted events — proposal, approval, and execution events
+carry the action ID, allowing indexers to reconstruct the full lifecycle and
+distinguish an executed action from one that was never proposed.
+
+To verify execution specifically, clients should track the execution event for
+the action ID (or confirm the resulting state change) rather than relying on
+the absence of a pending proposal alone.
+
 ## Testnet Contract Address
 
 ```
