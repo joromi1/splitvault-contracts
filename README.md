@@ -195,3 +195,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-367 -->
+- #367: Prevent manual renewal from changing the status of a settled invoice
