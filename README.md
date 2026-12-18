@@ -201,3 +201,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-376 -->
 - #376: Verify an escrow blacklist change leaves existing refund rights intact
+
+<!-- handsoff-issue-379 -->
+- #379: Describe escrow deposit denomination for assets with different decimals
