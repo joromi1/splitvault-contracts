@@ -10960,3 +10960,85 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_invoice_memo_get_replace_clear_and_unknown_invoice() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &500);
+    env.ledger().set_timestamp(1_000);
+
+    // Unknown invoice distinguishes absence via InvoiceNotFound trap.
+    assert!(c.try_get_invoice_memo(&999_999_u64).is_err());
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 200, &token_id, 9_000);
+    assert_eq!(c.get_invoice_memo(&id), None);
+
+    let h1 = BytesN::from_array(&env, &[1u8; 32]);
+    let h2 = BytesN::from_array(&env, &[2u8; 32]);
+    let other = BytesN::from_array(&env, &[3u8; 32]);
+
+    c.set_invoice_memo(&creator, &id, &h1);
+    assert_eq!(c.get_invoice_memo(&id), Some(h1.clone()));
+
+    c.set_invoice_memo(&creator, &id, &h2);
+    assert_eq!(c.get_invoice_memo(&id), Some(h2.clone()));
+
+    // Wrong memo is still rejected after reading the memo hash.
+    assert!(c
+        .try_pay_with_validated_memo(&payer, &id, &other, &100_i128, &0_u64, &false, &None)
+        .is_err());
+
+    // Clearing removes the requirement so validated payment accepts any memo.
+    c.clear_invoice_memo(&creator, &id);
+    assert_eq!(c.get_invoice_memo(&id), None);
+
+    c.pay_with_validated_memo(&payer, &id, &other, &200_i128, &0_u64, &false, &None);
+    assert_eq!(c.get_invoice(&id).status, InvoiceStatus::Released);
+
+    // Clearing on a non-pending (Released) invoice must fail and leave state intact.
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    c.set_invoice_memo(&creator, &id2, &h1);
+    c.pay_with_validated_memo(&payer, &id2, &h1, &100_i128, &1_u64, &false, &None);
+    assert!(c.try_clear_invoice_memo(&creator, &id2).is_err());
+    assert_eq!(c.get_invoice_memo(&id2), Some(h1));
+}
+
+#[test]
+fn test_get_reminder_tracks_owners_replacement_and_consumption() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+
+    // Unset reminders return None.
+    assert_eq!(c.get_reminder(&id, &alice), None);
+    assert_eq!(c.get_reminder(&id, &bob), None);
+
+    // Independent owners do not collide.
+    c.set_reminder(&alice, &id, &2_000_u64);
+    c.set_reminder(&bob, &id, &3_000_u64);
+    assert_eq!(c.get_reminder(&id, &alice), Some(2_000));
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+
+    // Replacement updates only the owner's timestamp.
+    c.set_reminder(&alice, &id, &2_500_u64);
+    assert_eq!(c.get_reminder(&id, &alice), Some(2_500));
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+
+    // Triggering consumes Alice's reminder without affecting Bob's.
+    env.ledger().set_timestamp(2_500);
+    c.trigger_reminder(&id, &alice);
+    assert_eq!(c.get_reminder(&id, &alice), None);
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+}
