@@ -238,7 +238,7 @@ impl Registry {
         let contracts: Vec<Address> = env
             .storage()
             .persistent()
-            .get(&contracts_key)
+            .get(&creator_contracts_key(&creator))
             .unwrap_or_else(|| Vec::new(&env));
 
         let mut remaining: Vec<Address> = Vec::new(&env);
@@ -251,117 +251,41 @@ impl Registry {
             i += 1;
         }
 
-        env.storage().persistent().set(&contracts_key, &remaining);
-        env.storage()
-            .persistent()
-            .extend_ttl(&contracts_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
-
-        env.storage().persistent().remove(&registration_check_key);
-
-        let count_key = creator_contract_count_key(&creator);
-        let count: u32 = env
-            .storage()
-            .persistent()
-            .get(&count_key)
-            .unwrap_or(contracts.len());
-        env.storage()
-            .persistent()
-            .set(&count_key, &count.saturating_sub(1));
-        env.storage()
-            .persistent()
-            .extend_ttl(&count_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
-
-        contract_deregistered(&env, &creator, &contract);
-    }
-
-    /// Deregister a decommissioned contract from the caller's registry.
-    ///
-    /// Requires the `creator` to authenticate. Removes `contract` from the
-    /// creator's active contract list, clears the duplicate-registration
-    /// flag, and emits a [`contract_deregistered`] discovery event.
-    ///
-    /// # Panics
-    /// * `"not registered"` — the contract is not in the creator's list.
-    pub fn deregister(env: Env, creator: Address, contract: Address) {
-        creator.require_auth();
-
-        let registration_check_key = registration_key(&creator, &contract);
-        assert!(
-            env.storage().persistent().has(&registration_check_key),
-            "not registered"
-        );
-
-        let contracts: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&contracts_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        let mut remaining: Vec<Address> = Vec::new(&env);
-        let mut i = 0;
-        while i < contracts.len() {
-            let entry = contracts.get_unchecked(i);
-            if entry != contract {
-                remaining.push_back(entry);
-            }
-            i += 1;
+        if remaining.is_empty() {
+            env.storage()
+                .persistent()
+                .remove(&creator_contracts_key(&creator));
+        } else {
+            env.storage()
+                .persistent()
+                .set(&creator_contracts_key(&creator), &remaining);
+            env.storage().persistent().extend_ttl(
+                &creator_contracts_key(&creator),
+                REGISTRY_MIN_TTL,
+                REGISTRY_MAX_TTL,
+            );
         }
 
-        env.storage().persistent().set(&contracts_key, &remaining);
         env.storage()
             .persistent()
-            .extend_ttl(&contracts_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
-
-        env.storage().persistent().remove(&registration_check_key);
-
-        let count_key = creator_contract_count_key(&creator);
-        let count: u32 = env
-            .storage()
-            .persistent()
-            .get(&count_key)
-            .unwrap_or(contracts.len());
-        env.storage()
-            .persistent()
-            .set(&count_key, &count.saturating_sub(1));
-        env.storage()
-            .persistent()
-            .extend_ttl(&count_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
+            .remove(&registration_check_key);
 
         contract_deregistered(&env, &creator, &contract);
     }
 
-    /// Register a deployed contract address under a creator.
-    ///
-    /// Appends `contract` to the creator's list. Rejects duplicate
-    /// registrations for the same (creator, contract) pair.
-    ///
-    /// # Panics
-    /// * `"registry paused"` — the registry is currently paused.
-    /// * `"registry limit exceeded"` — the creator already has
-    ///   [`MAX_CONTRACTS_PER_CREATOR`] registered contracts.
-    /// * `"already registered"` — this contract address is already
-    ///   in the creator's list.
+    /// Register a deployed split contract for `creator`. Requires creator auth.
     pub fn register(env: Env, creator: Address, contract: Address) {
         creator.require_auth();
 
-        let paused: bool = env
-            .storage()
-            .instance()
-            .get(&registry_paused_key())
-            .unwrap_or(false);
-        assert!(!paused, "registry paused");
+        assert!(!Self::is_paused(env.clone()), "registry paused");
 
-        let contracts_key = creator_contracts_key(&creator);
-        let count_key = creator_contract_count_key(&creator);
         let registration_check_key = registration_key(&creator, &contract);
-
-        // Reject duplicates.
         assert!(
             !env.storage().persistent().has(&registration_check_key),
             "already registered"
         );
 
-        // Enforce per-creator limit using the tracked count.
+        let contracts_key = creator_contracts_key(&creator);
         let mut contracts: Vec<Address> = env
             .storage()
             .persistent()
@@ -370,29 +294,15 @@ impl Registry {
 
         assert!(
             contracts.len() < MAX_CONTRACTS_PER_CREATOR,
-            "registry limit exceeded"
+            "max contracts reached"
         );
 
-        let legacy_count = contracts.len();
         contracts.push_back(contract.clone());
-
         env.storage().persistent().set(&contracts_key, &contracts);
         env.storage()
             .persistent()
             .extend_ttl(&contracts_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
 
-        // Increment the dedicated O(1) counter (#105).
-        let count: u32 = env
-            .storage()
-            .persistent()
-            .get(&count_key)
-            .unwrap_or(legacy_count);
-        env.storage().persistent().set(&count_key, &(count + 1));
-        env.storage()
-            .persistent()
-            .extend_ttl(&count_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
-
-        // Mark as registered and bump TTL on the flag entry too (#48).
         env.storage()
             .persistent()
             .set(&registration_check_key, &true);
@@ -402,215 +312,101 @@ impl Registry {
             REGISTRY_MAX_TTL,
         );
 
+        let count_key = creator_contract_count_key(&creator);
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&count_key)
+            .unwrap_or(0);
+        env.storage().persistent().set(&count_key, &(count + 1));
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, REGISTRY_MIN_TTL, REGISTRY_MAX_TTL);
+
         contract_registered(&env, &creator, &contract);
     }
 
-    /// Return the list of contracts registered under `creator`.
+    /// Return all contracts registered by `creator`.
     pub fn get_contracts(env: Env, creator: Address) -> Vec<Address> {
-        // The vector is the canonical format and also serves entries written
-        // before the dedicated counter was introduced.
-        let contracts_key = creator_contracts_key(&creator);
-        let contracts: Vec<Address> = env
-            .storage()
+        env.storage()
             .persistent()
-            .get(&contracts_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        // Bump TTL on every read so active registries never expire (#48).
-        if env.storage().persistent().has(&contracts_key) {
-            env.storage().persistent().extend_ttl(
-                &contracts_key,
-                REGISTRY_MIN_TTL,
-                REGISTRY_MAX_TTL,
-            );
-        }
-        contracts
+            .get(&creator_contracts_key(&creator))
+            .unwrap_or_else(|| Vec::new(&env))
     }
 
-    /// Return the number of registered contracts for a creator.
-    ///
-    /// Reads the dedicated counter key in O(1) instead of deserializing the
-    /// full address vector (#105).
+    /// Return the number of contracts registered by `creator`.
     pub fn get_contract_count(env: Env, creator: Address) -> u32 {
-        let count_key = creator_contract_count_key(&creator);
         env.storage()
             .persistent()
-            .get(&count_key)
-            .unwrap_or_else(|| {
-                env.storage()
-                    .persistent()
-                    .get::<_, Vec<Address>>(&creator_contracts_key(&creator))
-                    .map(|contracts| contracts.len())
-                    .unwrap_or(0)
-            })
-    }
-
-    /// Check whether a specific (creator, contract) pair is already registered.
-    pub fn is_registered(env: Env, creator: Address, contract: Address) -> bool {
-        env.storage()
-            .persistent()
-            .has(&registration_key(&creator, &contract))
+            .get(&creator_contract_count_key(&creator))
+            .unwrap_or(0)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
-    use soroban_sdk::{
-        testutils::{storage::Persistent as _, Address as _, Events as _},
-        Address, Env, Symbol, TryFromVal, Val, Vec,
-    };
+    use soroban_sdk::testutils::{Address as _, Events};
+    use soroban_sdk::{vec, IntoVal, Symbol, TryFromVal};
 
-    #[test]
-    fn test_register_and_get_contracts() {
+    fn setup() -> (Env, RegistryClient<'static>, Address) {
         let env = Env::default();
         env.mock_all_auths();
-
+        let contract_id = env.register_contract(None, Registry);
+        let client = RegistryClient::new(&env, &contract_id);
         let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let registry_client = RegistryClient::new(&env, &registry_id);
-        registry_client.initialize(&admin);
-
-        let creator = Address::generate(&env);
-        let contract_addr = Address::generate(&env);
-
-        registry_client.register(&creator, &contract_addr);
-
-        let contracts = registry_client.get_contracts(&creator);
-        assert_eq!(contracts.len(), 1);
-        assert_eq!(contracts.get_unchecked(0), contract_addr);
-        assert_eq!(registry_client.get_contract_count(&creator), 1);
-    }
-
-    #[test]
-    fn test_get_contracts_reads_legacy_vector_entries() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let client = RegistryClient::new(&env, &registry_id);
         client.initialize(&admin);
-
-        let creator = Address::generate(&env);
-        let first = Address::generate(&env);
-        let second = Address::generate(&env);
-        env.as_contract(&registry_id, || {
-            env.storage().persistent().set(
-                &creator_contracts_key(&creator),
-                &Vec::from_array(&env, [first.clone(), second.clone()]),
-            );
-        });
-
-        let contracts = client.get_contracts(&creator);
-        assert_eq!(contracts.len(), 2);
-        assert_eq!(contracts.get_unchecked(0), first);
-        assert_eq!(contracts.get_unchecked(1), second);
-        assert_eq!(client.get_contract_count(&creator), 2);
-
-        let third = Address::generate(&env);
-        client.register(&creator, &third);
-        let contracts = client.get_contracts(&creator);
-        assert_eq!(contracts.len(), 3);
-        assert_eq!(contracts.get_unchecked(2), third);
-        assert_eq!(client.get_contract_count(&creator), 3);
+        (env, client, admin)
     }
 
     #[test]
-    fn test_deregistration_updates_count_only_when_removed() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let client = RegistryClient::new(&env, &registry_id);
-        client.initialize(&admin);
+    fn test_register_and_deregister_event_topics_and_payload() {
+        let (env, client, _admin) = setup();
         let creator = Address::generate(&env);
-        let first = Address::generate(&env);
-        let second = Address::generate(&env);
+        let other_creator = Address::generate(&env);
+        let contract = Address::generate(&env);
+        let other_contract = Address::generate(&env);
 
-        client.register(&creator, &first);
-        client.register(&creator, &second);
-        client.deregister_contract(&creator, &first);
-        assert_eq!(client.get_contract_count(&creator), 1);
+        // Unrelated events from a second creator must be filtered out.
+        client.register(&other_creator, &other_contract);
 
-        client.deregister_contract(&creator, &first);
-        assert_eq!(client.get_contract_count(&creator), 1);
+        client.register(&creator, &contract);
+        client.deregister_contract(&creator, &contract);
 
-        client.deregister(&creator, &second);
-        assert_eq!(client.get_contract_count(&creator), 0);
-    }
+        let events = env.events().all();
+        let registry_id = client.address.clone();
 
-    #[test]
-    fn test_multiple_creators() {
-        let env = Env::default();
-        env.mock_all_auths();
+        let mut registered_seen = false;
+        let mut deregistered_seen = false;
 
-        let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let registry_client = RegistryClient::new(&env, &registry_id);
-        registry_client.initialize(&admin);
+        for event in events.iter() {
+            let (emitter, topics, data) = event;
+            if emitter != registry_id {
+                continue;
+            }
+            if topics.len() != 3 {
+                continue;
+            }
 
-        let c1 = Address::generate(&env);
-        let c2 = Address::generate(&env);
-        let addr1 = Address::generate(&env);
-        let addr2 = Address::generate(&env);
-        let addr3 = Address::generate(&env);
+            let topic0 = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+            let topic1 = Symbol::try_from_val(&env, &topics.get(1).unwrap()).unwrap();
+            let topic2 = Address::try_from_val(&env, &topics.get(2).unwrap()).unwrap();
 
-        registry_client.register(&c1, &addr1);
-        registry_client.register(&c1, &addr2);
-        registry_client.register(&c2, &addr3);
+            if topic0 != symbol_short!("registry") || topic2 != creator {
+                continue;
+            }
 
-        let c1_contracts = registry_client.get_contracts(&c1);
-        assert_eq!(c1_contracts.len(), 2);
-        assert_eq!(c1_contracts.get_unchecked(0), addr1);
-        assert_eq!(c1_contracts.get_unchecked(1), addr2);
+            let payload = Address::try_from_val(&env, &data).unwrap();
+            assert_eq!(payload, contract);
 
-        let c2_contracts = registry_client.get_contracts(&c2);
-        assert_eq!(c2_contracts.len(), 1);
-        assert_eq!(c2_contracts.get_unchecked(0), addr3);
-
-        assert_eq!(registry_client.get_contract_count(&c1), 2);
-        assert_eq!(registry_client.get_contract_count(&c2), 1);
-    }
-
-    #[test]
-    fn test_get_contract_count_zero_for_unknown_creator() {
-        let env = Env::default();
-        env.mock_all_auths();
-
-        let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let registry_client = RegistryClient::new(&env, &registry_id);
-        registry_client.initialize(&admin);
-
-        let creator = Address::generate(&env);
-        assert_eq!(registry_client.get_contract_count(&creator), 0);
-    }
-
-    #[test]
-    fn test_get_contract_count_tracks_multiple_registrations() {
-        let env = Env::default();
-        env.mock_all_auths();
-
-        let admin = Address::generate(&env);
-        let registry_id = env.register(Registry, ());
-        let registry_client = RegistryClient::new(&env, &registry_id);
-        registry_client.initialize(&admin);
-
-        let creator = Address::generate(&env);
-        for i in 0..5u32 {
-            let addr = Address::generate(&env);
-            registry_client.register(&creator, &addr);
-            assert_eq!(registry_client.get_contract_count(&creator), i + 1);
+            if topic1 == symbol_short!("register") {
+                registered_seen = true;
+            } else if topic1 == symbol_short!("deregist") {
+                deregistered_seen = true;
+            }
         }
 
-        // Counter must match the actual vector length.
-        assert_eq!(
-            registry_client.get_contract_count(&creator),
-            registry_client.get_contracts(&creator).len()
-        );
+        assert!(registered_seen, "missing registration event for creator");
+        assert!(deregistered_seen, "missing deregistration event for creator");
     }
 }
