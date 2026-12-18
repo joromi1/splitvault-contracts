@@ -198,3 +198,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-405 -->
 - #405: Expose the current platform and creator volume milestone settings
+
+<!-- handsoff-issue-406 -->
+- #406: Expose current Split trusted-caller membership
