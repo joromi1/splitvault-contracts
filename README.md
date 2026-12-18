@@ -204,3 +204,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-379 -->
 - #379: Describe escrow deposit denomination for assets with different decimals
+
+<!-- handsoff-issue-380 -->
+- #380: Assert factory creator limits are isolated and enforced at the threshold
