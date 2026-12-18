@@ -198,3 +198,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-367 -->
 - #367: Prevent manual renewal from changing the status of a settled invoice
+
+<!-- handsoff-issue-375 -->
+- #375: Cover duplicate payer entries in one escrow refund batch
