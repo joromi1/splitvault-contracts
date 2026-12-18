@@ -10009,6 +10009,14 @@ impl SplitContract {
         append_audit_entry(&env, invoice_id, symbol_short!("trig_rmd"), &who);
     }
 
+    /// Issue #350: Return the scheduled reminder timestamp for `(invoice_id, who)`,
+    /// or `None` if no reminder is currently scheduled (unset or already triggered).
+    pub fn get_reminder(env: Env, invoice_id: u64, who: Address) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&reminder_key(invoice_id, &who))
+    }
+
     /// Create a treasury group linking multiple invoice IDs to a single treasury address.
     /// Returns the new group id.
     ///
@@ -10126,6 +10134,32 @@ impl SplitContract {
         env.storage()
             .persistent()
             .set(&required_memo_hash_key(invoice_id), &memo_hash);
+    }
+
+    /// Issue #348: Return the currently required payment memo hash for `invoice_id`,
+    /// or `None` when no memo requirement is configured. Traps with `InvoiceNotFound`
+    /// for unknown invoice IDs, matching the invoice read API convention.
+    pub fn get_invoice_memo(env: Env, invoice_id: u64) -> Option<BytesN<32>> {
+        let _ = load_invoice(&env, invoice_id);
+        env.storage()
+            .persistent()
+            .get(&required_memo_hash_key(invoice_id))
+    }
+
+    /// Issue #349: Remove the required payment memo hash from a `Pending` invoice.
+    /// Requires creator authorization and follows the same state guards as `set_invoice_memo`.
+    pub fn clear_invoice_memo(env: Env, creator: Address, invoice_id: u64) {
+        require_not_paused(&env);
+        creator.require_auth();
+        let invoice = load_invoice(&env, invoice_id);
+        assert!(invoice.creator == creator, "only creator can clear memo");
+        assert!(
+            invoice.status == InvoiceStatus::Pending,
+            "invoice is not pending"
+        );
+        env.storage()
+            .persistent()
+            .remove(&required_memo_hash_key(invoice_id));
     }
 
     /// Issue #451: Pay an invoice with memo validation.
