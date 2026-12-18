@@ -331,6 +331,8 @@ pub struct CompletionProof {
     pub hash: BytesN<32>,
 }
 
+/// Per-payer payment proof verified live against current invoice state via
+/// `verify_payment_proof` (stateless; not persisted like [`PaymentCertificate`]).
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct PaymentProof {
@@ -1377,6 +1379,10 @@ impl Invoice {
     }
 }
 
+/// Durable, persisted settlement certificate issued once an invoice is
+/// `Released` (via `issue_certificate` and retrieved via `get_certificate`).
+/// Distinct from [`PaymentProof`], which is verified live against current
+/// per-payer payment totals.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct PaymentCertificate {
@@ -1388,7 +1394,8 @@ pub struct PaymentCertificate {
     pub recipients: Vec<Address>,
     /// Ledger timestamp at which the invoice was released.
     pub release_timestamp: u64,
-    /// SHA-256 hash over (invoice_id || total || release_timestamp), deterministic for the same data.
+    /// SHA-256 hash over the XDR-encoded settlement context
+    /// `(contract_address, invoice_id, total, release_timestamp, funding_token, tokens, recipients, amounts)`.
     pub cert_hash: BytesN<32>,
 }
 

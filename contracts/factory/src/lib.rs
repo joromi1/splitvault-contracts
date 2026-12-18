@@ -986,4 +986,81 @@ mod test {
         // Post-initialization behavior: returns Some(factory_admin).
         assert_eq!(factory_client.get_admin(), Some(factory_admin));
     }
+
+    // -----------------------------------------------------------------------
+    // Issue #420: Verify creator and salt keys preserve raw byte boundaries
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_420_salt_keys_preserve_raw_byte_boundaries() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let factory_admin = Address::generate(&env);
+        let factory_id = env.register(SplitFactory, ());
+        let factory_client = SplitFactoryClient::new(&env, &factory_id);
+        factory_client.initialize(&factory_admin);
+
+        let wasm_hash = env.deployer().upload_contract_wasm(STUB_WASM);
+        factory_client.approve_wasm_hash(&factory_admin, &wasm_hash);
+
+        let creator = Address::generate(&env);
+        let init_args = Vec::<Val>::new(&env);
+
+        // Zero-valued prefix, suffix, and interior byte boundaries differing by one byte.
+        let mut s_all_zero = [0u8; 32];
+        let _ = &mut s_all_zero;
+        let mut s_prefix_zero = [1u8; 32];
+        s_prefix_zero[0] = 0;
+        let mut s_prefix_two = [1u8; 32];
+        s_prefix_two[0] = 2;
+        let mut s_suffix_zero = [1u8; 32];
+        s_suffix_zero[31] = 0;
+        let mut s_interior_zero = [1u8; 32];
+        s_interior_zero[15] = 0;
+        let mut s_interior_two = [1u8; 32];
+        s_interior_two[15] = 2;
+
+        let salts = [
+            BytesN::from_array(&env, &s_all_zero),
+            BytesN::from_array(&env, &s_prefix_zero),
+            BytesN::from_array(&env, &s_prefix_two),
+            BytesN::from_array(&env, &s_suffix_zero),
+            BytesN::from_array(&env, &s_interior_zero),
+            BytesN::from_array(&env, &s_interior_two),
+        ];
+
+        for salt in &salts {
+            assert!(!factory_client.is_salt_used(&creator, salt));
+        }
+
+        let mut deployed = Vec::new(&env);
+        for (idx, salt) in salts.iter().enumerate() {
+            let addr =
+                factory_client.deploy_invoice_contract(&creator, &wasm_hash, salt, &init_args);
+            for prev in deployed.iter() {
+                assert_ne!(addr, prev);
+            }
+            deployed.push_back(addr);
+
+            // Only salts deployed so far are marked used; remaining single-byte variants stay unused.
+            for (j, check_salt) in salts.iter().enumerate() {
+                assert_eq!(factory_client.is_salt_used(&creator, check_salt), j <= idx);
+            }
+        }
+
+        // Verify each salt_key in persistent storage maps to its exact deployed address.
+        env.as_contract(&factory_id, || {
+            for (idx, salt) in salts.iter().enumerate() {
+                let stored: Option<Address> = env
+                    .storage()
+                    .persistent()
+                    .get(&salt_key(&creator, salt));
+                assert_eq!(stored, Some(deployed.get_unchecked(idx as u32)));
+            }
+        });
+
+        let records = factory_client.get_deployments(&creator);
+        assert_eq!(records, deployed);
+    }
 }

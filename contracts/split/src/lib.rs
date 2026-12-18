@@ -615,6 +615,36 @@ fn delegate_pay_key(beneficiary: &Address) -> (Symbol, Address) {
     (symbol_short!("dlgt_pay"), beneficiary.clone())
 }
 
+/// Load pay-delegates for `beneficiary` from persistent storage, upgrading
+/// legacy `Vec<Address>` entries into `Map<Address, DelegationAllowance>`
+/// (with unbounded allowance/expiry) so both formats decode cleanly.
+fn load_pay_delegates(env: &Env, beneficiary: &Address) -> Map<Address, DelegationAllowance> {
+    let key = delegate_pay_key(beneficiary);
+    let Some(raw) = env.storage().persistent().get::<_, Val>(&key) else {
+        return Map::new(env);
+    };
+
+    if let Ok(delegates) = Map::<Address, DelegationAllowance>::try_from_val(env, &raw) {
+        return delegates;
+    }
+
+    if let Ok(legacy_delegates) = Vec::<Address>::try_from_val(env, &raw) {
+        let mut upgraded = Map::new(env);
+        for delegate in legacy_delegates.iter() {
+            upgraded.set(
+                delegate,
+                DelegationAllowance {
+                    allowance: i128::MAX,
+                    expires_at: u64::MAX,
+                },
+            );
+        }
+        return upgraded;
+    }
+
+    panic!("invalid delegate_pay storage format");
+}
+
 /// N-of-M release approval: configured cosigner addresses for an invoice.
 /// Set at creation time from `InvoiceOptions::cosigners`; absent means the
 /// gate is disabled for this invoice.
@@ -14087,11 +14117,18 @@ impl SplitContract {
 
     /// Verify a payment proof against the current invoice state.
     ///
-    /// Recomputes the hash from the current payer total and compares to the proof's hash.
-    /// Returns true only if the recomputed hash exactly matches proof.proof_hash.
-    /// Returns false (not panic) for stale proofs where the payer has since paid more.
-    /// Returns false for proofs referencing non-existent invoices.
-    /// Pure view function — no state mutation, no auth required.
+    /// Unlike [`Self::issue_certificate`] and [`Self::get_certificate`], which
+    /// return a durable, persisted invoice-level settlement receipt created after
+    /// release, `verify_payment_proof` is a stateless, live read-only check of
+    /// a per-payer [`PaymentProof`] recomputed against the invoice's current
+    /// payment state.
+    ///
+    /// - Works for any existing invoice (including before release).
+    /// - Recomputes the hash from the payer's current `amount + tip` total and
+    ///   compares it to `proof.proof_hash`.
+    /// - Returns `false` (does not panic) for stale proofs where the payer has
+    ///   since paid more, or for proofs referencing non-existent invoices.
+    /// - Pure view function — no state mutation, no auth required.
     pub fn verify_payment_proof(env: Env, proof: PaymentProof) -> bool {
         // Return false if invoice doesn't exist
         let invoice = if env
@@ -14317,11 +14354,7 @@ impl SplitContract {
             panic_with_error!(&env, ContractError::DelegationExpired);
         }
 
-        let mut delegates: Map<Address, DelegationAllowance> = env
-            .storage()
-            .persistent()
-            .get(&delegate_pay_key(&beneficiary))
-            .unwrap_or_else(|| Map::new(&env));
+        let mut delegates = load_pay_delegates(&env, &beneficiary);
 
         delegates.set(
             delegate,
@@ -14337,15 +14370,15 @@ impl SplitContract {
 
     /// Return the remaining delegation for `delegate` on behalf of
     /// `beneficiary`, if any (issue #116).
+    ///
+    /// Supports both the current `Map<Address, DelegationAllowance>` storage
+    /// format and legacy `Vec<Address>` entries.
     pub fn get_delegation(
         env: Env,
         beneficiary: Address,
         delegate: Address,
     ) -> Option<DelegationAllowance> {
-        env.storage()
-            .persistent()
-            .get::<_, Map<Address, DelegationAllowance>>(&delegate_pay_key(&beneficiary))
-            .and_then(|m| m.get(delegate))
+        load_pay_delegates(&env, &beneficiary).get(delegate)
     }
 
     /// Revoke a delegate previously authorised via `authorise_delegate`.
@@ -14357,16 +14390,13 @@ impl SplitContract {
         beneficiary.require_auth();
 
         let key = delegate_pay_key(&beneficiary);
-        let mut delegates: Vec<Address> = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(&env));
-        let idx = delegates
-            .first_index_of(&delegate)
-            .expect("delegate not authorised");
+        let mut delegates = load_pay_delegates(&env, &beneficiary);
+        assert!(
+            delegates.contains_key(delegate.clone()),
+            "delegate not authorised"
+        );
 
-        delegates.remove(idx);
+        delegates.remove(delegate.clone());
         if delegates.is_empty() {
             env.storage().persistent().remove(&key);
         } else {
@@ -14377,11 +14407,11 @@ impl SplitContract {
     }
 
     /// Return the delegates currently authorised to pay on behalf of `beneficiary`.
+    ///
+    /// Reads the canonical `Map<Address, DelegationAllowance>` storage (and
+    /// upgrades legacy `Vec<Address>` entries in-memory if present).
     pub fn get_pay_delegates(env: Env, beneficiary: Address) -> Vec<Address> {
-        env.storage()
-            .persistent()
-            .get(&delegate_pay_key(&beneficiary))
-            .unwrap_or_else(|| Vec::new(&env))
+        load_pay_delegates(&env, &beneficiary).keys()
     }
 
     /// Pay toward an invoice using an authorised delegate.
@@ -14399,11 +14429,7 @@ impl SplitContract {
         require_not_paused(&env);
         delegate.require_auth();
 
-        let mut delegates: Map<Address, DelegationAllowance> = env
-            .storage()
-            .persistent()
-            .get(&delegate_pay_key(&beneficiary))
-            .unwrap_or_else(|| Map::new(&env));
+        let mut delegates = load_pay_delegates(&env, &beneficiary);
         let mut delegation = delegates.get(delegate.clone()).expect("not authorised");
         // Issue #116: enforce expiration and remaining allowance.
         if env.ledger().timestamp() > delegation.expires_at {
@@ -14676,6 +14702,24 @@ impl SplitContract {
         active
     }
 
+    /// Issue and persist a durable [`PaymentCertificate`] for a released invoice.
+    ///
+    /// # Availability
+    /// Only available once `invoice.status == InvoiceStatus::Released`; panics
+    /// with `"invoice is not released"` otherwise. Calling again after issuance
+    /// returns the cached persisted certificate without recomputing it.
+    ///
+    /// # Covered Fields
+    /// Stores `invoice_id`, `total` (sum of invoice recipient amounts),
+    /// `recipients`, `release_timestamp`, and `cert_hash` (SHA-256 over the
+    /// XDR-encoded tuple `(contract_address, invoice_id, total,
+    /// release_timestamp, funding_token, tokens, recipients, amounts)`).
+    ///
+    /// # Relationship to Live Payment Proofs
+    /// A certificate is a persisted, invoice-level settlement receipt stored at
+    /// release time and retrieved via [`Self::get_certificate`]. By contrast,
+    /// [`Self::verify_payment_proof`] is a stateless, live read-only check of a
+    /// per-payer [`PaymentProof`] recomputed against current payment state.
     pub fn issue_certificate(env: Env, invoice_id: u64) -> PaymentCertificate {
         let invoice = load_invoice(&env, invoice_id);
         assert!(
@@ -14725,6 +14769,12 @@ impl SplitContract {
         cert
     }
 
+    /// Retrieve a previously issued [`PaymentCertificate`] from persistent storage.
+    ///
+    /// Panics with `"certificate not found"` if [`Self::issue_certificate`] has
+    /// not yet been called for `invoice_id`. Unlike [`Self::verify_payment_proof`],
+    /// this reads a stored settlement artifact rather than recomputing from live
+    /// invoice state.
     pub fn get_certificate(env: Env, invoice_id: u64) -> PaymentCertificate {
         env.storage()
             .persistent()

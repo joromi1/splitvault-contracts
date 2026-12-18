@@ -10960,3 +10960,189 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #419: Refund accounting isolation with unrelated live liabilities
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_419_refund_isolates_unrelated_live_invoice_liability() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+    let asset = StellarAssetClient::new(&env, &token_id);
+
+    let creator = Address::generate(&env);
+    let recipient_a = Address::generate(&env);
+    let recipient_b = Address::generate(&env);
+    let payer_a = Address::generate(&env);
+    let payer_b = Address::generate(&env);
+
+    asset.mint(&payer_a, &500);
+    asset.mint(&payer_b, &800);
+    env.ledger().set_timestamp(1_000);
+
+    // Invoice A expires at 2_000 and will be partially funded then refunded.
+    let inv_a = make_invoice(&env, &c, &creator, &recipient_a, 500, &token_id, 2_000);
+
+    // Invoice B expires at 5_000 and uses manual release so it remains a live
+    // liability held in the contract until explicitly released after A's refund.
+    let mut opts_b = default_options(&env);
+    opts_b.auto_release = false;
+    let mut recips_b = Vec::new(&env);
+    recips_b.push_back(recipient_b.clone());
+    let mut amts_b = Vec::new(&env);
+    amts_b.push_back(800_i128);
+    let inv_b_manual = c.create_invoice(&creator, &recips_b, &amts_b, &token_id, &5_000, &opts_b);
+
+    c.pay(&payer_a, &inv_a, &300, &0, &false, &false, &None);
+    c.pay(&payer_b, &inv_b_manual, &800, &0, &false, &false, &None);
+
+    assert_eq!(token.balance(&contract_id), 1_100);
+    assert_eq!(token.balance(&payer_a), 200);
+    assert_eq!(token.balance(&payer_b), 0);
+
+    // Expire invoice A and refund it; invoice B remains live and Pending.
+    env.ledger().set_timestamp(2_500);
+    c.refund(&inv_a);
+
+    assert_eq!(c.get_invoice(&inv_a).status, InvoiceStatus::Refunded);
+    assert_eq!(c.get_invoice(&inv_b_manual).status, InvoiceStatus::Pending);
+    assert_eq!(c.get_invoice(&inv_b_manual).funded, 800);
+    assert_eq!(token.balance(&payer_a), 500);
+    assert_eq!(token.balance(&payer_b), 0);
+    assert_eq!(token.balance(&recipient_a), 0);
+    assert_eq!(token.balance(&recipient_b), 0);
+    assert_eq!(token.balance(&contract_id), 800);
+
+    // Settle invoice B and reconcile combined holdings.
+    c.release(&inv_b_manual);
+    assert_eq!(c.get_invoice(&inv_b_manual).status, InvoiceStatus::Released);
+    assert_eq!(token.balance(&recipient_b), 800);
+    assert_eq!(token.balance(&payer_a), 500);
+    assert_eq!(token.balance(&contract_id), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #413: Pay-delegate membership & allowance views on compatible storage
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_413_pay_delegate_membership_and_allowance_compatible_storage() {
+    let (env, contract_id, _token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let beneficiary_map = Address::generate(&env);
+    let beneficiary_legacy = Address::generate(&env);
+    let delegate1 = Address::generate(&env);
+    let delegate2 = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+
+    // 1. Canonical Map<Address, DelegationAllowance> form written by authorise_delegate.
+    c.authorise_delegate(&beneficiary_map, &delegate1, &250_i128, &5_000_u64);
+    c.authorise_delegate(&beneficiary_map, &delegate2, &100_i128, &6_000_u64);
+
+    let list = c.get_pay_delegates(&beneficiary_map);
+    assert_eq!(list.len(), 2);
+    assert!(list.contains(&delegate1));
+    assert!(list.contains(&delegate2));
+    assert_eq!(
+        c.get_delegation(&beneficiary_map, &delegate1),
+        Some(DelegationAllowance {
+            allowance: 250,
+            expires_at: 5_000,
+        })
+    );
+
+    c.revoke_pay_delegate(&beneficiary_map, &delegate1);
+    let list_after = c.get_pay_delegates(&beneficiary_map);
+    assert_eq!(list_after.len(), 1);
+    assert_eq!(list_after.get(0), Some(delegate2.clone()));
+    assert_eq!(c.get_delegation(&beneficiary_map, &delegate1), None);
+
+    // 2. Legacy Vec<Address> form persisted directly at delegate_pay_key.
+    env.as_contract(&contract_id, || {
+        let mut legacy_vec = Vec::new(&env);
+        legacy_vec.push_back(delegate1.clone());
+        legacy_vec.push_back(delegate2.clone());
+        env.storage()
+            .persistent()
+            .set(&delegate_pay_key(&beneficiary_legacy), &legacy_vec);
+    });
+
+    let legacy_list = c.get_pay_delegates(&beneficiary_legacy);
+    assert_eq!(legacy_list.len(), 2);
+    assert!(legacy_list.contains(&delegate1));
+    assert!(legacy_list.contains(&delegate2));
+    assert_eq!(
+        c.get_delegation(&beneficiary_legacy, &delegate1),
+        Some(DelegationAllowance {
+            allowance: i128::MAX,
+            expires_at: u64::MAX,
+        })
+    );
+
+    // Mutating (revoke/authorise) upgrades storage to Map without conversion error.
+    c.revoke_pay_delegate(&beneficiary_legacy, &delegate1);
+    assert_eq!(c.get_delegation(&beneficiary_legacy, &delegate1), None);
+    let legacy_after = c.get_pay_delegates(&beneficiary_legacy);
+    assert_eq!(legacy_after.len(), 1);
+    assert_eq!(legacy_after.get(0), Some(delegate2.clone()));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #417: PaymentCertificate fields and lifecycle separate from live proofs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_417_certificate_fields_and_retrieval_lifecycle() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient1 = Address::generate(&env);
+    let recipient2 = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient1.clone());
+    recipients.push_back(recipient2.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(300_i128);
+    amounts.push_back(700_i128);
+    let mut opts = default_options(&env);
+    opts.auto_release = false;
+
+    let id = c.create_invoice(&creator, &recipients, &amounts, &token_id, &9_999, &opts);
+    c.pay(&payer, &id, &1_000, &0, &false, &false, &None);
+
+    // Before release, neither issue_certificate nor get_certificate succeeds.
+    assert!(c.try_issue_certificate(&id).is_err());
+    assert!(c.try_get_certificate(&id).is_err());
+
+    // Release at timestamp 2_500, then issue certificate at a later timestamp 3_000.
+    env.ledger().set_timestamp(2_500);
+    c.release(&id);
+    assert!(c.try_get_certificate(&id).is_err());
+
+    env.ledger().set_timestamp(3_000);
+    let cert = c.issue_certificate(&id);
+    assert_eq!(cert.invoice_id, id);
+    assert_eq!(cert.total, 1_000);
+    assert_eq!(cert.recipients, recipients);
+    assert_eq!(cert.release_timestamp, 2_500);
+
+    // Persisted retrieval and idempotent re-issuance return the exact same certificate.
+    let fetched = c.get_certificate(&id);
+    assert_eq!(fetched.invoice_id, cert.invoice_id);
+    assert_eq!(fetched.total, cert.total);
+    assert_eq!(fetched.recipients, cert.recipients);
+    assert_eq!(fetched.release_timestamp, cert.release_timestamp);
+    assert_eq!(fetched.cert_hash, cert.cert_hash);
+
+    let reissued = c.issue_certificate(&id);
+    assert_eq!(reissued.cert_hash, cert.cert_hash);
+}
