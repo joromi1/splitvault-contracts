@@ -79,6 +79,14 @@ fuzz_target!(|input: Input| {
         _ => return,
     };
 
+    // Issue #398: exercise the actual creator fee-waiver branch. When the
+    // fuzzed `waive_creator` flag is set, configure the real waiver state on
+    // the client so fee treatment differs from the non-waived run on otherwise
+    // identical invoices (tax settings remain fixed above).
+    if input.waive_creator {
+        let _ = c.try_set_fee_waiver(&admin, &creator, &true);
+    }
+
     let payer = Address::generate(&env);
     fund(&env, &token_id, &payer);
     let total: i128 = amounts.iter().sum();

@@ -17,7 +17,7 @@
 //! themselves.
 
 use soroban_sdk::testutils::Address as _;
-use soroban_sdk::token::StellarAssetClient;
+use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::{Address, Env, Vec};
 use split::types::{InvoiceOptions, InvoiceOptions2, OverflowBehavior};
 use split::{SplitContract, SplitContractClient};
@@ -80,7 +80,17 @@ pub fn client<'a>(env: &'a Env, contract_id: &Address) -> SplitContractClient<'a
 
 /// Fund `who` with [`PAYER_BALANCE`] units of `token_id`.
 pub fn fund(env: &Env, token_id: &Address, who: &Address) {
-    StellarAssetClient::new(env, token_id).mint(who, &PAYER_BALANCE);
+    fund_with(env, token_id, who, PAYER_BALANCE);
+}
+
+/// Fund `who` with an explicit `amount` of `token_id`.
+///
+/// Issue #399: lets boundary tests create a precise payer balance (e.g. equal
+/// to the requested payment, or one unit less) without bypassing the shared
+/// fixture. [`fund`] remains the convenient `i128::MAX` default for harnesses
+/// that intentionally exclude token-balance failures.
+pub fn fund_with(env: &Env, token_id: &Address, who: &Address, amount: i128) {
+    StellarAssetClient::new(env, token_id).mint(who, &amount);
 }
 
 /// All-default `InvoiceOptions`. Fuzz targets clone this and override only
@@ -138,4 +148,40 @@ pub fn default_options(env: &Env) -> InvoiceOptions {
 pub fn offset_timestamp(now: u64, offset_secs: i64) -> u64 {
     let wide = now as i128 + offset_secs as i128;
     wide.clamp(0, u64::MAX as i128) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fund_with_creates_exact_payer_balance() {
+        let env = Env::default();
+        let (_, token_id) = setup(&env);
+        let payer = Address::generate(&env);
+        let requested = 1_000_i128;
+
+        fund_with(&env, &token_id, &payer, requested);
+        assert_eq!(TokenClient::new(&env, &token_id).balance(&payer), requested);
+
+        let short_payer = Address::generate(&env);
+        fund_with(&env, &token_id, &short_payer, requested - 1);
+        assert_eq!(
+            TokenClient::new(&env, &token_id).balance(&short_payer),
+            requested - 1
+        );
+    }
+
+    #[test]
+    fn fund_defaults_to_payer_balance() {
+        let env = Env::default();
+        let (_, token_id) = setup(&env);
+        let payer = Address::generate(&env);
+
+        fund(&env, &token_id, &payer);
+        assert_eq!(
+            TokenClient::new(&env, &token_id).balance(&payer),
+            PAYER_BALANCE
+        );
+    }
 }

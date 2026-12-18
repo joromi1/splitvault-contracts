@@ -67,6 +67,53 @@ fn release_funds(released: &mut bool, payouts: &[u128]) -> Vec<u128> {
     }
 }
 
+/// Models an invoice's funding state: accepted contributions accumulate until
+/// the target is reached, at which point the invoice is fully funded and its
+/// payouts are released.
+struct Invoice {
+    target: u128,
+    percentages: Vec<u32>,
+    accepted: u128,
+    released: bool,
+}
+
+impl Invoice {
+    fn new(target: u128, percentages: Vec<u32>) -> Self {
+        Self {
+            target,
+            percentages,
+            accepted: 0,
+            released: false,
+        }
+    }
+
+    /// Accepts a contribution and returns the amount actually accepted, capped
+    /// so the invoice never accepts more than its remaining target.
+    fn contribute(&mut self, amount: u128) -> u128 {
+        let remaining = self.target.saturating_sub(self.accepted);
+        let accepted = amount.min(remaining);
+        self.accepted += accepted;
+        accepted
+    }
+
+    fn is_fully_funded(&self) -> bool {
+        self.accepted >= self.target
+    }
+
+    fn funding(&self) -> u128 {
+        self.accepted
+    }
+
+    fn final_state(&mut self) -> Vec<u128> {
+        if self.is_fully_funded() {
+            let payouts = allocate_invoice(self.target, &self.percentages);
+            release_funds(&mut self.released, &payouts)
+        } else {
+            vec![0; self.percentages.len()]
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 1_000,
@@ -190,12 +237,49 @@ proptest! {
 
     #[test]
     fn fully_funded_invoice_has_at_least_its_target_amount(
-        target in 0u128..=1_000_000_000_000u128,
-        additional_funding in 0u128..=1_000_000_000_000u128,
+        target in 1u128..=1_000_000_000_000u128,
+        percentages in percentages(),
+        contributions in prop::collection::vec(1u128..=1_000_000_000u128, 1..=8),
     ) {
-        let funded_amount = target + additional_funding;
+        // Build a partition of contributions that finishes exactly one unit
+        // below the target, then add the final unit to reach the threshold.
+        let mut invoice = Invoice::new(target, percentages.clone());
+        let mut reference_accepted = 0u128;
 
-        prop_assert!(funded_amount >= target);
+        let mut remaining = target - 1;
+        for &contribution in &contributions {
+            if remaining == 0 {
+                break;
+            }
+            let amount = contribution.min(remaining);
+            let accepted = invoice.contribute(amount);
+            reference_accepted += accepted;
+            remaining -= accepted;
+        }
+
+        // If the generated contributions did not cover the shortfall, top up
+        // with a single contribution so the invoice sits one unit below target.
+        if remaining > 0 {
+            let accepted = invoice.contribute(remaining);
+            reference_accepted += accepted;
+        }
+
+        prop_assert_eq!(invoice.funding(), reference_accepted);
+        prop_assert_eq!(invoice.funding(), target - 1);
+        prop_assert!(!invoice.is_fully_funded());
+        prop_assert_eq!(invoice.final_state(), vec![0u128; percentages.len()]);
+
+        // Now cross the threshold with the final unit.
+        let accepted = invoice.contribute(1);
+        reference_accepted += accepted;
+
+        prop_assert_eq!(invoice.funding(), reference_accepted);
+        prop_assert_eq!(invoice.funding(), target);
+        prop_assert!(invoice.is_fully_funded());
+
+        let final_state = invoice.final_state();
+        prop_assert_eq!(final_state.iter().sum::<u128>(), reference_accepted);
+        prop_assert_eq!(final_state, allocate_invoice(target, &percentages));
     }
 
     #[test]
