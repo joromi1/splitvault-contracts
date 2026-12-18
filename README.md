@@ -198,3 +198,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-372 -->
 - #372: Provide a supported way to detach the optional dashboard
+
+<!-- handsoff-issue-376 -->
+- #376: Verify an escrow blacklist change leaves existing refund rights intact
