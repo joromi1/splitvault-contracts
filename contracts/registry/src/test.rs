@@ -81,6 +81,40 @@ fn test_deregister_unknown_contract_is_noop() {
 }
 
 #[test]
+fn test_deregister_reopens_only_removed_registration_pair() {
+    let (env, client, _admin) = setup();
+    let creator_a = Address::generate(&env);
+    let creator_b = Address::generate(&env);
+    let contract = Address::generate(&env);
+
+    // Register the same contract for two creators.
+    client.register(&creator_a, &contract);
+    client.register(&creator_b, &contract);
+
+    assert!(client.is_registered(&contract));
+    assert_eq!(client.get_contracts(&creator_a).len(), 1);
+    assert_eq!(client.get_contracts(&creator_b).len(), 1);
+
+    // Remove only creator_a's registration for the shared contract.
+    client.deregister(&creator_a, &contract);
+
+    // creator_a's pair is cleared, but creator_b's registration is unaffected.
+    assert_eq!(client.get_contracts(&creator_a).len(), 0);
+    assert_eq!(client.get_contracts(&creator_b).len(), 1);
+    assert_eq!(client.get_contracts(&creator_b).get(0).unwrap(), contract);
+    assert!(client.is_registered(&contract));
+
+    // The removed pair can be registered again.
+    client.register(&creator_a, &contract);
+
+    assert_eq!(client.get_contracts(&creator_a).len(), 1);
+    assert_eq!(client.get_contracts(&creator_a).get(0).unwrap(), contract);
+    assert_eq!(client.get_contracts(&creator_b).len(), 1);
+    assert_eq!(client.get_contracts(&creator_b).get(0).unwrap(), contract);
+    assert!(client.is_registered(&contract));
+}
+
+#[test]
 fn test_pause_boundary_registration_flow() {
     let (env, client, _admin) = setup();
     let creator = Address::generate(&env);
