@@ -10895,6 +10895,229 @@ fn test_247_estimate_compute_max_valid_inputs_are_finite() {
     assert!(estimate.memory < u64::MAX);
 }
 
+// ---------------------------------------------------------------------------
+// Issue #429: get_nft_gate read-only view
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_get_nft_gate_lifecycle_and_invoice_creation() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let creator_1 = Address::generate(&env);
+    let creator_2 = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    c.initialize(
+        &admin, &0_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    // Before configuration, get_nft_gate returns None.
+    assert_eq!(c.get_nft_gate(), None);
+
+    let nft_1_id = env.register(MockNftGate, ());
+    let nft_1 = MockNftGateClient::new(&env, &nft_1_id);
+    nft_1.set_holder(&creator_1, &1_i128);
+
+    let nft_2_id = env.register(MockNftGate, ());
+    let nft_2 = MockNftGateClient::new(&env, &nft_2_id);
+    nft_2.set_holder(&creator_2, &1_i128);
+
+    env.ledger().set_timestamp(1_000);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+
+    // Configure gate 1.
+    c.set_nft_gate(&admin, &Some(nft_1_id.clone()));
+    assert_eq!(c.get_nft_gate(), Some(nft_1_id));
+
+    let id1 = c.create_invoice(
+        &creator_1,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    assert_eq!(c.get_invoice(&id1).status, InvoiceStatus::Pending);
+    assert!(c
+        .try_create_invoice(
+            &creator_2,
+            &recipients,
+            &amounts,
+            &token_id,
+            &9_999_u64,
+            &default_options(&env),
+        )
+        .is_err());
+
+    // Replace gate with gate 2.
+    c.set_nft_gate(&admin, &Some(nft_2_id.clone()));
+    assert_eq!(c.get_nft_gate(), Some(nft_2_id));
+
+    assert!(c
+        .try_create_invoice(
+            &creator_1,
+            &recipients,
+            &amounts,
+            &token_id,
+            &9_999_u64,
+            &default_options(&env),
+        )
+        .is_err());
+    let id2 = c.create_invoice(
+        &creator_2,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    assert_eq!(c.get_invoice(&id2).status, InvoiceStatus::Pending);
+
+    // Disable gate: get_nft_gate returns None and non-holders can create invoices.
+    c.set_nft_gate(&admin, &None);
+    assert_eq!(c.get_nft_gate(), None);
+
+    let id3 = c.create_invoice(
+        &creator_1,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    assert_eq!(c.get_invoice(&id3).status, InvoiceStatus::Pending);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #431: Reject repeated recipient addresses in create_template
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_create_template_rejects_duplicate_recipients_and_preserves_id_and_events() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    env.ledger().set_timestamp(100);
+
+    let creator = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+
+    let mut dup_recipients = Vec::new(&env);
+    dup_recipients.push_back(r1.clone());
+    dup_recipients.push_back(r1.clone());
+
+    let mut ratios = Vec::new(&env);
+    ratios.push_back(5_000_u32);
+    ratios.push_back(5_000_u32);
+
+    let events_before = env.events().all().events().len();
+    let res = c.try_create_template(&creator, &dup_recipients, &ratios, &token_id);
+    assert_eq!(res, Err(Ok(ContractError::DuplicateRecipient.into())));
+    assert_eq!(env.events().all().events().len(), events_before);
+
+    // Storing a valid template next should receive template_id == 1.
+    let mut valid_recipients = Vec::new(&env);
+    valid_recipients.push_back(r1.clone());
+    valid_recipients.push_back(r2.clone());
+
+    let template_id = c.create_template(&creator, &valid_recipients, &ratios, &token_id);
+    assert_eq!(template_id, 1);
+
+    let invoice_id = c.invoice_from_template(&creator, &template_id, &1_000_i128, &9_999_u64);
+    let inv = c.get_invoice(&invoice_id);
+    assert_eq!(inv.status, InvoiceStatus::Pending);
+    assert_eq!(inv.recipients.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #432: Reject payment windows that open after the invoice deadline
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_create_invoice_payment_open_at_vs_deadline_without_close_at() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    env.ledger().set_timestamp(50);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &10_000_i128);
+
+    let recipient = Address::generate(&env);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    let deadline = 1_000_u64;
+
+    // Opening after deadline (with no close_at) must be rejected and leave no record.
+    let mut opts_after = default_options(&env);
+    opts_after.ext.payment_open_at = Some(deadline + 1);
+    opts_after.ext.payment_close_at = None;
+    let res = c.try_create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &deadline,
+        &opts_after,
+    );
+    assert_eq!(res, Err(Ok(ContractError::InvalidAmount.into())));
+    assert!(c.try_get_invoice(&1).is_err());
+    assert_eq!(c.get_payment_window(&1), (None, None));
+
+    // Opening before deadline (with no close_at) succeeds and enforces open_at.
+    let mut opts_before = default_options(&env);
+    opts_before.ext.payment_open_at = Some(500);
+    opts_before.ext.payment_close_at = None;
+    let id_before = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &deadline,
+        &opts_before,
+    );
+    assert_eq!(c.get_payment_window(&id_before), (Some(500), None));
+
+    env.ledger().set_timestamp(499);
+    assert!(c
+        .try_pay(&payer, &id_before, &100_i128, &0, &false, &false, &None)
+        .is_err());
+    env.ledger().set_timestamp(500);
+    c.pay(&payer, &id_before, &100_i128, &0, &false, &false, &None);
+    assert_eq!(c.get_invoice(&id_before).funded, 100);
+
+    // Opening exactly at deadline (with no close_at) succeeds and allows payment at deadline.
+    env.ledger().set_timestamp(50);
+    let mut opts_at = default_options(&env);
+    opts_at.ext.payment_open_at = Some(deadline);
+    opts_at.ext.payment_close_at = None;
+    let id_at = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &deadline,
+        &opts_at,
+    );
+    assert_eq!(c.get_payment_window(&id_at), (Some(deadline), None));
+
+    env.ledger().set_timestamp(deadline - 1);
+    assert!(c
+        .try_pay(&payer, &id_at, &100_i128, &0, &false, &false, &None)
+        .is_err());
+    env.ledger().set_timestamp(deadline);
+    c.pay(&payer, &id_at, &100_i128, &0, &false, &false, &None);
+    assert_eq!(c.get_invoice(&id_at).funded, 100);
+}
+
 /// Meter the current release WASM in the Soroban test host.
 #[test]
 #[ignore = "requires the release WASM built by the compute budget workflow"]

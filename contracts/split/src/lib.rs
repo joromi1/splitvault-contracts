@@ -5350,6 +5350,17 @@ impl SplitContract {
         events::nft_gate_set(&env, &contract, &admin_addr);
     }
 
+    /// Return the currently configured NFT gate contract address, if any.
+    ///
+    /// Returns `None` before any gate is configured or after it is disabled
+    /// via `set_nft_gate(..., None)`.
+    pub fn get_nft_gate(env: Env) -> Option<Address> {
+        env.storage()
+            .persistent()
+            .get::<_, Option<Address>>(&nft_gate_key())
+            .unwrap_or(None)
+    }
+
     // -----------------------------------------------------------------------
     // Timelocked admin actions (issue #185)
     // -----------------------------------------------------------------------
@@ -5955,12 +5966,17 @@ impl SplitContract {
             deadline > env.ledger().timestamp(),
             "deadline must be in the future"
         );
-        // Issue #430 / #697: creator-defined payment window.
+        // Issue #430 / #697 / #432: creator-defined payment window.
         if let Some(close_at) = payment_close_at {
             assert!(
                 close_at < deadline,
                 "payment_close_at must be before deadline"
             );
+        }
+        if let Some(open_at) = payment_open_at {
+            if open_at > deadline {
+                env.panic_with_error(ContractError::InvalidAmount);
+            }
         }
         if let (Some(open_at), Some(close_at)) = (payment_open_at, payment_close_at) {
             if open_at >= close_at {
@@ -16733,6 +16749,12 @@ impl SplitContract {
         // Ratios must sum to exactly 10 000 bps.
         let ratio_sum: u32 = ratios.iter().fold(0u32, |a, b| a.saturating_add(b));
         validation::assert_bps_total(ratio_sum).expect("ratios must sum to 10000 basis points");
+
+        // Issue #431: reject duplicate recipient addresses before allocating a
+        // template ID or writing storage/events.
+        if let Err(e) = validation::assert_unique_recipients(&env, &recipients) {
+            env.panic_with_error(e);
+        }
 
         // Assign the next template ID for this creator.
         let next_id: u64 = env
