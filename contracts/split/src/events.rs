@@ -1932,6 +1932,16 @@ pub fn admin_transfer_completed(env: &Env, new_admin: &Address) {
     );
 }
 
+/// Issue #338: Emitted when an admin withdraws a pending primary-admin handover proposal.
+/// Topics: (split, adm_cncl)
+/// Data: (admin, cancelled_pending_admin)
+pub fn admin_transfer_cancelled(env: &Env, admin: &Address, cancelled_pending: &Address) {
+    env.events().publish(
+        (symbol_short!("split"), symbol_short!("adm_cncl")),
+        (admin.clone(), cancelled_pending.clone()),
+    );
+}
+
 /// Emitted when a recipient is added to or removed from an invoice whitelist.
 /// Topics: (split, wl_upd, invoice_id)
 /// Data: (enabled, added_count, removed_count)

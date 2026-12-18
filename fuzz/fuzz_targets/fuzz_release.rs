@@ -3,7 +3,9 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use soroban_sdk::testutils::{Address as _, Ledger};
+use soroban_sdk::token::Client as TokenClient;
 use soroban_sdk::{Address, Env, Vec};
+use split::types::InvoiceStatus;
 use split_fuzz::{client, default_options, fund, offset_timestamp, setup};
 
 #[derive(Debug, Arbitrary)]
@@ -19,11 +21,12 @@ fuzz_target!(|input: Input| {
     let env = Env::default();
     let (contract_id, token_id) = setup(&env);
     let c = client(&env, &contract_id);
+    let tk = TokenClient::new(&env, &token_id);
 
     let creator = Address::generate(&env);
     let recipient = Address::generate(&env);
     let mut recipients = Vec::new(&env);
-    recipients.push_back(recipient);
+    recipients.push_back(recipient.clone());
     let mut amounts = Vec::new(&env);
     amounts.push_back(1_000_i128);
 
@@ -53,9 +56,39 @@ fuzz_target!(|input: Input| {
         _ => input.invoice_id,
     };
 
-    let _ = c.try_release(&invoice_id);
+    // Issue #282: assert settlement and rollback outcomes around release attempts.
+    let target_seed = seed_id.filter(|&id| id == invoice_id);
+    let check_release = |target: Option<u64>| {
+        let before = target.map(|id| {
+            let inv = c.get_invoice(&id);
+            (
+                inv.status,
+                inv.funded,
+                tk.balance(&recipient),
+                tk.balance(&contract_id),
+            )
+        });
+        let res = c.try_release(&invoice_id);
+        if let (Some(id), Some((status_b, funded_b, rec_b, ctr_b))) = (target, before) {
+            let inv_after = c.get_invoice(&id);
+            if matches!(res, Ok(Ok(()))) {
+                assert_eq!(inv_after.status, InvoiceStatus::Released, "successful release must mark Released");
+                assert!(
+                    tk.balance(&recipient) > rec_b,
+                    "successful release must transfer funds to recipient"
+                );
+            } else {
+                assert_eq!(inv_after.status, status_b, "rejected release mutated status");
+                assert_eq!(inv_after.funded, funded_b, "rejected release mutated funded");
+                assert_eq!(tk.balance(&recipient), rec_b, "rejected release mutated recipient balance");
+                assert_eq!(tk.balance(&contract_id), ctr_b, "rejected release mutated contract balance");
+            }
+        }
+    };
+
+    check_release(target_seed);
 
     if input.call_twice {
-        let _ = c.try_release(&invoice_id);
+        check_release(target_seed);
     }
 });

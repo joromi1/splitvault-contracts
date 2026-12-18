@@ -10960,3 +10960,157 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_global_payer_limit_requires_positive_window_when_enabled() {
+    let (env, contract_id, _token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let admin = Address::generate(&env);
+
+    // Valid enabled configuration (limit > 0, window > 0).
+    c.set_global_payer_limit(&admin, &500_i128, &3_600_u64);
+
+    // Zero window with positive limit must fail and preserve existing values.
+    assert!(c.try_set_global_payer_limit(&admin, &900_i128, &0_u64).is_err());
+    env.as_contract(&contract_id, || {
+        let lim: i128 = env
+            .storage()
+            .persistent()
+            .get(&global_payer_limit_key())
+            .unwrap();
+        let win: u64 = env
+            .storage()
+            .persistent()
+            .get(&global_payer_window_key())
+            .unwrap();
+        assert_eq!(lim, 500);
+        assert_eq!(win, 3_600);
+    });
+
+    // Disabled configuration (limit == 0, window == 0) is accepted.
+    c.set_global_payer_limit(&admin, &0_i128, &0_u64);
+    env.as_contract(&contract_id, || {
+        let lim: i128 = env
+            .storage()
+            .persistent()
+            .get(&global_payer_limit_key())
+            .unwrap();
+        let win: u64 = env
+            .storage()
+            .persistent()
+            .get(&global_payer_window_key())
+            .unwrap();
+        assert_eq!(lim, 0);
+        assert_eq!(win, 0);
+    });
+}
+
+#[test]
+fn test_propose_admin_audits_authenticated_admin_and_cancel_handover() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::{IntoVal, TryFromVal};
+
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+    let real_admin = Address::generate(&env);
+    let spoofed_arg = Address::generate(&env);
+    let candidate_a = Address::generate(&env);
+    let candidate_b = Address::generate(&env);
+    let treasury = Address::generate(&env);
+
+    c.initialize(
+        &real_admin,
+        &0_i128,
+        &treasury,
+        &token_id,
+        &0_u32,
+        &None,
+        &0_u32,
+        &0_u32,
+        &0_u64,
+    );
+
+    // Switch to scoped auth for real_admin; even if caller passes spoofed_arg as `admin`,
+    // the emitted proposal event must attribute `real_admin`.
+    env.mock_auths(&[]);
+    c.mock_auths(&[MockAuth {
+        address: &real_admin,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "propose_admin",
+            args: (&spoofed_arg, &candidate_a).into_val(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .propose_admin(&spoofed_arg, &candidate_a);
+
+    let events = env.events().all();
+    let mut found_proposal = false;
+    for (_, topics, data) in events.iter() {
+        if topics.len() == 2 {
+            let t1 = Symbol::try_from_val(&env, &topics.get_unchecked(1)).ok();
+            if t1 == Some(symbol_short!("adm_prop")) {
+                let (actor, proposed): (Address, Address) =
+                    <(Address, Address)>::try_from_val(&env, &data).unwrap();
+                assert_eq!(actor, real_admin);
+                assert_eq!(proposed, candidate_a);
+                found_proposal = true;
+            }
+        }
+    }
+    assert!(found_proposal, "expected adm_prop event attributed to real_admin");
+
+    // Issue #338: cancel pending transfer with scoped admin auth.
+    c.mock_auths(&[MockAuth {
+        address: &real_admin,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "cancel_admin_transfer",
+            args: soroban_sdk::Vec::new(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .cancel_admin_transfer();
+
+    // Candidate A can no longer accept; active admin remains real_admin.
+    assert!(c
+        .mock_auths(&[MockAuth {
+            address: &candidate_a,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "accept_admin",
+                args: soroban_sdk::Vec::new(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_accept_admin()
+        .is_err());
+
+    // Fresh proposal to candidate_b and acceptance completes cleanly.
+    c.mock_auths(&[MockAuth {
+        address: &real_admin,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "propose_admin",
+            args: (&real_admin, &candidate_b).into_val(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .propose_admin(&real_admin, &candidate_b);
+
+    c.mock_auths(&[MockAuth {
+        address: &candidate_b,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "accept_admin",
+            args: soroban_sdk::Vec::new(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .accept_admin();
+
+    env.as_contract(&contract_id, || {
+        let active: Address = env.storage().instance().get(&admin_key()).unwrap();
+        assert_eq!(active, candidate_b);
+    });
+}
