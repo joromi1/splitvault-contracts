@@ -9281,6 +9281,27 @@ impl SplitContract {
         Ok(())
     }
 
+    /// Issue #345: Query whether a recipient's share is currently locked on `invoice_id`.
+    ///
+    /// Traps with `InvoiceNotFound` for unknown invoices and returns
+    /// `Err(ContractError::RecipientNotFound)` when `recipient` is not on the invoice.
+    pub fn is_recipient_share_locked(
+        env: Env,
+        invoice_id: u64,
+        recipient: Address,
+    ) -> Result<bool, ContractError> {
+        let invoice = load_invoice(&env, invoice_id);
+        let found = invoice.recipients.iter().any(|r| r == recipient);
+        if !found {
+            return Err(ContractError::RecipientNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&recipient_lock_key(invoice_id, &recipient))
+            .unwrap_or(false))
+    }
+
     /// Release accumulated unreleased funds for an invoice after locked shares are
     /// unlocked. Transfers the total accumulated amount to the invoice's token
     /// contract for proportional distribution among now-unlocked recipients.
@@ -12984,6 +13005,11 @@ impl SplitContract {
         invoice.creator.require_auth();
         invoice.creator = new_creator;
         save_invoice(&env, invoice_id, &invoice);
+        // Issue #347: clear any pending creator nomination created by the prior owner
+        // so handover nominations stay scoped to the active ownership period.
+        env.storage()
+            .persistent()
+            .remove(&pending_creator_key(invoice_id));
     }
 
     /// Extend the deadline for an invoice. Callable by the creator or an assigned delegate.
@@ -16498,6 +16524,16 @@ impl SplitContract {
             .persistent()
             .remove(&pending_creator_key(invoice_id));
         events::creator_migrated(&env, invoice_id, &successor);
+    }
+
+    /// Issue #346: Return the currently nominated successor creator for `invoice_id`,
+    /// or `None` if no nomination is pending (including after acceptance or ownership transfer).
+    /// Traps with `InvoiceNotFound` for unknown invoice IDs.
+    pub fn get_pending_creator(env: Env, invoice_id: u64) -> Option<Address> {
+        let _ = load_invoice(&env, invoice_id);
+        env.storage()
+            .persistent()
+            .get(&pending_creator_key(invoice_id))
     }
 
     // -----------------------------------------------------------------------

@@ -10960,3 +10960,95 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_is_recipient_share_locked_transitions_and_isolation() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let stranger = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(r1.clone());
+    recipients.push_back(r2.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    amounts.push_back(100_i128);
+    let id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_000_u64,
+        &default_options(&env),
+    );
+
+    // Unknown invoice and non-recipient errors.
+    assert!(c.try_is_recipient_share_locked(&999_999_u64, &r1).is_err());
+    assert_eq!(
+        c.try_is_recipient_share_locked(&id, &stranger),
+        Err(Ok(ContractError::RecipientNotFound))
+    );
+
+    // Initially unlocked for both recipients.
+    assert!(!c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+
+    // Lock r1 only -> r2 remains unaffected.
+    c.lock_recipient_share(&id, &r1);
+    assert!(c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+
+    // Unlock r1 -> both unlocked again.
+    c.unlock_recipient_share(&id, &r1);
+    assert!(!c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+}
+
+#[test]
+fn test_pending_creator_nomination_view_and_ownership_scoping() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let nominee1 = Address::generate(&env);
+    let nominee2 = Address::generate(&env);
+    let direct_owner = Address::generate(&env);
+    let nominee3 = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let id1 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+
+    // Unknown invoice traps; new invoices have no pending nominee.
+    assert!(c.try_get_pending_creator(&999_999_u64).is_err());
+    assert_eq!(c.get_pending_creator(&id1), None);
+    assert_eq!(c.get_pending_creator(&id2), None);
+
+    // Nominate and replace on id1; id2 stays None.
+    c.nominate_new_creator(&creator, &id1, &nominee1);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee1.clone()));
+    assert_eq!(c.get_pending_creator(&id2), None);
+
+    c.nominate_new_creator(&creator, &id1, &nominee2);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee2.clone()));
+
+    // Issue #347: direct transfer_invoice clears the prior owner's pending nomination.
+    c.transfer_invoice(&id1, &direct_owner);
+    assert_eq!(c.get_invoice(&id1).creator, direct_owner);
+    assert_eq!(c.get_pending_creator(&id1), None);
+    assert!(c.try_accept_creator_role(&nominee2, &id1).is_err());
+
+    // Fresh nomination by the new owner works and clears upon acceptance.
+    c.nominate_new_creator(&direct_owner, &id1, &nominee3);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee3.clone()));
+
+    c.accept_creator_role(&nominee3, &id1);
+    assert_eq!(c.get_invoice(&id1).creator, nominee3);
+    assert_eq!(c.get_pending_creator(&id1), None);
+}
