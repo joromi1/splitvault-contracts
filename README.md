@@ -271,3 +271,8 @@ To verify execution specifically, clients should track the execution event for
 the action ID (or confirm the resul
 
 /* … truncated 1866 chars — edit only what you need near the top … */
+
+## Handsoff notes
+
+<!-- handsoff-issue-366 -->
+- #366: Verify mixed batch archival reports only completed transitions
