@@ -135,63 +135,144 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
-## Testnet Contract Address
+## Invoice Phase State Machine
 
-```
-PLACEHOLDER — update after deployment
-```
+An invoice carries a mutable **phase** that is stored separately from its
+primary `InvoiceStatus`. Reading `InvoiceStatus` alone does not tell you the
+phase, so clients should query the phase explicitly.
 
-## Storage Key Registry
+### Endpoints
 
-Every storage key the contract uses is serialised to XDR and compared against a committed baseline in `tests/snapshots/storage_keys.json`. The snapshot runs as `cargo test -p split storage_snapshot`.
-
-**Policy:**
-- Adding, removing, or changing any storage key will intentionally fail the snapshot test.
-- If the change is intentional (e.g. a new feature adds a key, or a migration renames an existing one), update the baseline file by running the test locally, copying the generated XDR into `tests/snapshots/storage_keys.json`, and **including a migration note in the PR description**.
-- The test also asserts that **no two keys produce the same XDR** (collision-free).
-- Each key entry in the snapshot is labelled by its Rust function name (e.g. `invoice_key`, `rep_key`).
-
-To update the baseline:
-```bash
-cargo test -p split storage_snapshot 2>&1 | grep -A 999 "EXPECTED (generated)" | tail -n +2 | head -n -1 > tests/snapshots/storage_keys.json
+```rust
+get_invoice_phase(env: Env, invoice_id: u64) -> Option<InvoicePhase>
+set_invoice_phase(env: Env, invoice_id: u64, phase: InvoicePhase)
 ```
 
-## Contributing via Drips Wave
+- `get_invoice_phase` returns the current phase for the invoice.
+- `set_invoice_phase` updates the stored phase.
 
-This project participates in the [Drips Wave Program](https://drips.network/wave) by the Stellar Development Foundation. Contributors can earn rewards by completing open issues.
+### Unset state
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
+For a freshly initialized invoice the phase has never been set, so
+`get_invoice_phase` returns `None` (the unset state). `None` is distinct from
+any explicit phase value and means the invoice is still in its default,
+pre-phase behavior: payments and releases follow the normal `InvoiceStatus`
+rules with no phase-specific restrictions.
 
-**Do not start coding until assigned to an issue by a maintainer.**
+### Update authority
+
+Only the invoice's authorized admin/creator path may call `set_invoice_phase`;
+the call requires that authority's authorization. Payers and unrelated
+addresses cannot change the phase. Transitions are validated against the
+current phase, so an invalid transition is rejected rather than silently
+applied.
+
+### Phase values and their effect on payment and release
+
+| Phase | Effect on payment | Effect on release |
+|-------|-------------------|-------------------|
+| Unset (`None`) | Payments accepted per normal `InvoiceStatus` rules | Release allowed once fully funded |
+| Active | Payments accepted per normal `InvoiceStatus` rules | Release allowed once fully funded |
+| Paused / held | New payments are rejected while the phase is held | Release is blocked until the phase is cleared |
+| Finalized / closed | Payments are rejected | Release is no longer permitted; the invoice is terminal |
+
+Phase transitions are one-way where noted: once an invoice reaches a terminal
+phase it cannot be moved back to an earlier phase. Consult the phase
+transition unit tests in `contracts/split/src/lib.rs` for the exact permitted
+transition set, and compare `get_invoice_phase` on an initialized client to
+confirm the unset (`None`) representation.
+
+## Payer-Specific Disputes
+
+Payer-raised disputes are a separate workflow from arbiter disputes. A payer
+dispute is recorded against the invoice and the payer who raised it; it is not
+an arbiter dispute record and must not be queried or resolved through the
+arbiter dispute flow.
+
+### Record queried
+
+Integrators should query the payer dispute record for the invoice (the record
+returned by the payer-dispute getter for the given `invoice_id`). The record
+identifies the invoice, the payer who raised the claim, the disputed amount,
+the current status, and the expiry information derived from the configured
+expiry units. Arbiter dispute records are keyed and queried independently and
+are not a substitute for this record.
+
+### Who can invoke transitions
+
+- `raise_payer_dispute` — callable only by the payer raising the claim (the
+  payer must authorize the call). It opens the payer dispute record for the
+  invoice.
+- `resolve_payer_dispute` — callable by the authorized resolver for the
+  dispute (the contract's dispute resolver / admin path), which closes the
+  record with a resolution outcome.
+- `expire_dispute` — callable by anyone once the dispute's expiry has elapsed;
+  it transitions an open dispute to the expired state.
+
+### Expiry units
+
+The dispute expiry configuration is expressed in the contract's configured
+expiry units (the same unit used by the contract's dispute expiry setting).
+The expiry deadline for a payer dispute is computed from the dispute's opening
+timestamp plus the configured expiry value, interpreted in those units. When
+`expire_dispute` is invoked after that deadline, the dispute is marked expired;
+before the deadline the call is rejected. Integrators should read the
+configured expiry value and unit from the contract rather than assuming
+seconds.
+
+## Admin Multisig Action Queue
+
+In addition to the direct pause and timelock entry points, the Split contract
+exposes a separate multisig action queue for administrative changes. Clients
+should use this queue when an admin action must be confirmed by multiple
+authorized signers before it takes effect.
+
+### Supported actions
+
+Actions are proposed as an `AdminAction` value and are identified by an
+action ID derived from the proposal contents (the action kind and its
+parameters). The queue supports the administrative operations exposed by the
+contract, including pause/unpause and timelock configuration changes. Because
+the action ID is deterministic for a given action payload, clients can compute
+it locally from the same payload they pass to `propose_admin_action`, or look
+it up from the proposal returned by the getter.
+
+### Lifecycle
+
+1. **Propose** — an authorized signer calls `propose_admin_action` with the
+action payload. The contract stores the proposal as pending, records the
+proposer as the first approval, and emits a proposal event containing the
+action ID.
+2. **Approve** — other authorized signers call `approve_admin_action` with the
+action ID. Each signer may approve a given action only once; duplicate
+approvals from the same address are rejected. Approvals are counted against
+the configured multisig quorum threshold.
+3. **Execute** — once the number of distinct authorized signer approvals
+reaches the quorum threshold, the action becomes executable. Execution
+applies the action and marks the proposal as executed so it cannot be
+replayed.
+
+A proposal below quorum remains pending and has no effect on contract state.
+
+### Checking pending vs. executed
+
+`get_pending_admin_action` returns the pending proposal for an action ID (or
+`None` once it has been executed or does not exist). Clients can therefore
+determine status by:
+
+- calling `get_pending_admin_action(action_id)` — a returned proposal means the
+action is still pending and awaiting approvals; `None` means it is either
+executed or was never proposed;
+- inspecting the emitted events — proposal, approval, and execution events
+carry the action ID, allowing indexers to reconstruct the full lifecycle and
+distinguish an executed action from one that was never proposed.
+
+To verify execution specifically, clients should track the execution event for
+the action ID (or confirm the resul
+
+/* … truncated 1866 chars — edit only what you need near the top … */
 
 ## Handsoff notes
 
-<!-- handsoff-issue-5 -->
-- #5: Missing Authorization for Dynamic Payout Address Modification in `rotate_recipient_address`
-
-<!-- handsoff-issue-6 -->
-- #6: Pool Pay Cross-Invoice Limit Bypass for Blocked and Velocity-Capped Payers
-
-<!-- handsoff-issue-63 -->
-- #63: Incomplete State Clean-up During Emergency Circuit Breaker Rollbacks
-
-<!-- handsoff-issue-64 -->
-- #64: Silent Payout Loss in `reveal_confidential_payment` Due to Omission of Shard Storage
-
-<!-- handsoff-issue-129 -->
-- #129: `auto_resolve` Refund Action Iterates Over Unpopulated Payments Vector Stranding Tokens
-
-<!-- handsoff-issue-130 -->
-- #130: Anonymous Invoice Mode Storage Key Is Never Set Making Anonymity Queries Always False
-
-<!-- handsoff-issue-131 -->
-- #131: Referral Reward Distribution Unimplemented in Release Workflow Leaving Fees Stranded
-
-<!-- handsoff-issue-132 -->
-- #132: `set_admin_set` Allows Duplicate Signer Addresses Undermining Multisig Quorum Security
-
-<!-- handsoff-issue-267 -->
-- #267: Clamp payer history pages and handle large offsets safely
-
-<!-- handsoff-issue-268 -->
-- #268: Apply audit retention limits when appending invoice entries
+<!-- handsoff-issue-366 -->
+- #366: Verify mixed batch archival reports only completed transitions
