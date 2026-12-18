@@ -119,7 +119,7 @@ use types::{
     PaymentCertificate, PaymentCommitment, PaymentProof, PaymentRecord, PendingAdminAction,
     ProtocolFeeConfig, QueuedAction, QueuedActionStatus, RebateTier, Recipient, RepScore,
     ResolveAction, ResolveRule,
-    Role, SimulateReleaseResult, SplitRule, SubscriptionParams, TimelockAction, Tombstone, Tranche,
+    Role, SimulateReleaseResult, SplitRule, SubscriptionParams, SubscriptionState, TimelockAction, Tombstone, Tranche,
     TransferRecord, TreasuryRecord, UpgradeProposal,
 };
 
@@ -4149,6 +4149,11 @@ impl SplitContract {
             .set(&receipt_factory_key(), &factory);
     }
 
+    /// Return the configured receipt token factory contract address, or None if not set.
+    pub fn get_receipt_factory(env: Env) -> Option<Address> {
+        env.storage().persistent().get(&receipt_factory_key())
+    }
+
     /// Return the receipt token address minted for a specific payer on a specific invoice.
     /// Returns None if no receipt token exists (factory not set or payment not made).
     pub fn get_receipt_token(env: Env, invoice_id: u64, payer: Address) -> Option<Address> {
@@ -6927,6 +6932,22 @@ impl SplitContract {
         }
 
         id
+    }
+
+    /// Return the active recurrence state for a subscription invoice, or `None`
+    /// if the invoice is not an active subscription (e.g. a standard invoice,
+    /// a single-cycle subscription, a cancelled invoice, or a completed chain).
+    pub fn get_subscription_state(env: Env, invoice_id: u64) -> Option<SubscriptionState> {
+        let storage = env.storage().persistent();
+        let params: SubscriptionParams = storage.get(&subscription_params_key(invoice_id))?;
+        let (current_cycle, total_cycles): (u32, u32) = storage
+            .get(&subscription_cycle_key(invoice_id))
+            .unwrap_or((1, 2));
+        Some(SubscriptionState {
+            current_cycle,
+            total_cycles,
+            interval_days: params.interval_days,
+        })
     }
 
     // -----------------------------------------------------------------------

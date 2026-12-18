@@ -1638,3 +1638,73 @@ fn test_deposit_over_funded() {
     assert_eq!(balances.balance(&contract_id), 1_000_000);
     assert_eq!(balances.balance(&creator), 0);
 }
+
+/// #374: Refunding a payer with multiple deposits returns the full stored
+/// aggregate in a single transfer while leaving another payer's deposit intact.
+#[test]
+fn test_refund_repeated_deposits_single_payer_with_outstanding_payer() {
+    let (env, contract_id) = setup();
+    let client = InvoiceEscrowContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let repeated_payer = Address::generate(&env);
+    let other_payer = Address::generate(&env);
+
+    let token = create_token(&env, &admin);
+    let initial_repeated = 10_000_000_i128;
+    let initial_other = 8_000_000_i128;
+    mint(&env, &token, &admin, &repeated_payer, initial_repeated);
+    mint(&env, &token, &admin, &other_payer, initial_other);
+
+    client.initialize(&admin);
+    let id = client.create_invoice(&creator, &token, &15_000_000, &100);
+
+    let d1 = 2_000_000_i128;
+    let d2 = 3_000_000_i128;
+    let d3 = 1_500_000_i128;
+    let repeated_total = d1 + d2 + d3;
+    let other_deposit = 4_000_000_i128;
+
+    client.deposit(&repeated_payer, &id, &d1);
+    client.deposit(&repeated_payer, &id, &d2);
+    client.deposit(&other_payer, &id, &other_deposit);
+    client.deposit(&repeated_payer, &id, &d3);
+
+    let balances = token::Client::new(&env, &token);
+    assert_eq!(
+        balances.balance(&repeated_payer),
+        initial_repeated - repeated_total
+    );
+    assert_eq!(
+        balances.balance(&other_payer),
+        initial_other - other_deposit
+    );
+    assert_eq!(
+        balances.balance(&contract_id),
+        repeated_total + other_deposit
+    );
+    assert_eq!(client.get_deposit(&id, &repeated_payer), repeated_total);
+    assert_eq!(client.get_deposit(&id, &other_payer), other_deposit);
+    assert_eq!(
+        client.get_invoice(&id).funded_amount,
+        repeated_total + other_deposit
+    );
+
+    env.ledger().set_timestamp(101);
+    let payers = soroban_sdk::vec![&env, repeated_payer.clone()];
+    client.refund(&id, &payers);
+
+    assert_eq!(balances.balance(&repeated_payer), initial_repeated);
+    assert_eq!(client.get_deposit(&id, &repeated_payer), 0);
+    assert_eq!(client.get_deposit(&id, &other_payer), other_deposit);
+    assert_eq!(
+        balances.balance(&other_payer),
+        initial_other - other_deposit
+    );
+    assert_eq!(balances.balance(&contract_id), other_deposit);
+    assert_eq!(client.get_escrow_balance(&id), other_deposit);
+
+    let invoice = client.get_invoice(&id);
+    assert_eq!(invoice.funded_amount, other_deposit);
+    assert_eq!(invoice.status, EscrowStatus::Active);
+}

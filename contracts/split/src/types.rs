@@ -313,6 +313,15 @@ pub struct SubscriptionParams {
     pub interval_days: Option<u32>,
 }
 
+/// Active recurrence state for an open subscription invoice.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionState {
+    pub current_cycle: u32,
+    pub total_cycles: u32,
+    pub interval_days: Option<u32>,
+}
+
 /// Issue #414: Per-recipient payout configuration.
 #[contracttype]
 #[derive(Clone, Debug)]
