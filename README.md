@@ -195,3 +195,15 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-410 -->
+- #410: Check non-eligible claim attempts preserve fallback escrow accounting
+
+<!-- handsoff-issue-411 -->
+- #411: Verify invoice-level milestone reads after taking a settlement archive
+
+<!-- handsoff-issue-416 -->
+- #416: Explain the units and aging of the time-weighted funding rate
+
+<!-- handsoff-issue-418 -->
+- #418: Assert fee waiver policy remains independent across Split instances
