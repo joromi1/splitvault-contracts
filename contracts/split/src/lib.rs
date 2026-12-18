@@ -113,7 +113,8 @@ use types::{
     CompactInvoice, CompactMigrateResult, CompletionProof, ComputeEstimate, ConfidentialPayment,
     ContributionResult, CreateInvoiceParams, CreatorStats, DelayedPayout, DelegationAllowance,
     DisputeOutcome, DisputeRecord, DisputeStatus, FeeBracket, FeeSplit, FeeTier, InstalmentPlan,
-    Invoice, InvoiceCore, InvoiceExt, InvoiceExt2, InvoiceExt3, InvoiceHot, InvoiceOptions,
+    InstalmentTranche, Invoice, InvoiceCore, InvoiceExt, InvoiceExt2, InvoiceExt3, InvoiceHot,
+    InvoiceOptions,
     InvoiceOptions2, InvoicePayment, InvoiceStats, InvoiceStatus, InvoiceTemplate,
     InvoiceTemplateRecord, LegacyInvoice, OverflowBehavior, OverfundingPolicy, Payment,
     PaymentCertificate, PaymentCommitment, PaymentProof, PaymentRecord, PendingAdminAction,
@@ -5082,6 +5083,12 @@ impl SplitContract {
         plan: InstalmentPlan,
     ) {
         payer.require_auth();
+        // Issue #341: validate that the target invoice exists and is still Pending
+        // before writing any instalment plan state.
+        let invoice = load_invoice(&env, invoice_id);
+        if invoice.status != InvoiceStatus::Pending {
+            panic_with_error!(&env, ContractError::InvalidStatus);
+        }
         assert!(!plan.tranches.is_empty(), "tranches must not be empty");
         // Issue #271: paid_index must be 0 at registration time. Persisting a
         // caller-supplied non-zero index would let a payer skip earlier tranches
@@ -5110,6 +5117,26 @@ impl SplitContract {
             (plan.paid_index, plan.tranches.len())
         } else {
             (0, 0)
+        }
+    }
+
+    /// Issue #340: Return the next unpaid instalment tranche (`amount` and unlock
+    /// `ledger`) for `(invoice_id, payer)`, or `None` when no plan is registered
+    /// or all scheduled tranches have already been paid.
+    pub fn get_next_instalment(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Option<InstalmentTranche> {
+        let key = plan_key(invoice_id, &payer);
+        let plan = env
+            .storage()
+            .persistent()
+            .get::<_, InstalmentPlan>(&key)?;
+        if plan.paid_index < plan.tranches.len() {
+            plan.tranches.get(plan.paid_index)
+        } else {
+            None
         }
     }
 
@@ -6121,6 +6148,18 @@ impl SplitContract {
                 recipient_max_payouts.len() == recipients.len(),
                 "recipient_max_payouts length must match recipients"
             );
+            // Issue #339: validate every configured payout cap before charging
+            // creation fees or saving the invoice.
+            // - `None`: no payout cap for that recipient (uncapped).
+            // - `Some(0)`: explicit zero cap (recipient receives 0).
+            // - `Some(cap)` with `cap < 0`: invalid domain -> InvalidAmount.
+            for cap in recipient_max_payouts.iter() {
+                if let Some(limit) = cap {
+                    if limit < 0 {
+                        env.panic_with_error(ContractError::InvalidAmount);
+                    }
+                }
+            }
         }
 
         // Issue: validate split_rules — must have one rule per recipient, rules must sum to 100%.

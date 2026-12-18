@@ -3,6 +3,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use soroban_sdk::testutils::Address as _;
+use soroban_sdk::token::Client as TokenClient;
 use soroban_sdk::{Address, Env, Vec};
 use split_fuzz::{client, default_options, fund, offset_timestamp, setup};
 
@@ -21,6 +22,7 @@ fuzz_target!(|input: Input| {
     let env = Env::default();
     let (contract_id, token_id) = setup(&env);
     let c = client(&env, &contract_id);
+    let tk = TokenClient::new(&env, &token_id);
 
     let creator = Address::generate(&env);
     let recipient = Address::generate(&env);
@@ -50,7 +52,19 @@ fuzz_target!(|input: Input| {
         _ => input.invoice_id,
     };
 
-    let _ = c.try_pay(
+    // Issue #283: capture funding and token-balance snapshots before try_pay
+    // so rejected payments are asserted to leave accounting unchanged.
+    let target_seed = seed_id.filter(|&id| id == invoice_id);
+    let before = target_seed.map(|id| {
+        (
+            c.get_invoice(&id).funded,
+            c.get_deposit(&id, &payer),
+            tk.balance(&payer),
+            tk.balance(&contract_id),
+        )
+    });
+
+    let pay_res = c.try_pay(
         &payer,
         &invoice_id,
         &input.amount,
@@ -59,4 +73,17 @@ fuzz_target!(|input: Input| {
         &input.donate_on_failure,
         &None,
     );
+
+    if !matches!(pay_res, Ok(Ok(()))) {
+        if let (Some(id), Some((funded_b, dep_b, payer_b, contract_b))) = (target_seed, before) {
+            assert_eq!(c.get_invoice(&id).funded, funded_b, "failed pay mutated funded");
+            assert_eq!(c.get_deposit(&id, &payer), dep_b, "failed pay mutated deposit");
+            assert_eq!(tk.balance(&payer), payer_b, "failed pay mutated payer balance");
+            assert_eq!(
+                tk.balance(&contract_id),
+                contract_b,
+                "failed pay mutated contract balance"
+            );
+        }
+    }
 });
