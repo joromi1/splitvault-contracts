@@ -135,6 +135,44 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
+## Payer-Specific Disputes
+
+Payer-raised disputes are a separate workflow from arbiter disputes. A payer
+dispute is recorded against the invoice and the payer who raised it; it is not
+an arbiter dispute record and must not be queried or resolved through the
+arbiter dispute flow.
+
+### Record queried
+
+Integrators should query the payer dispute record for the invoice (the record
+returned by the payer-dispute getter for the given `invoice_id`). The record
+identifies the invoice, the payer who raised the claim, the disputed amount,
+the current status, and the expiry information derived from the configured
+expiry units. Arbiter dispute records are keyed and queried independently and
+are not a substitute for this record.
+
+### Who can invoke transitions
+
+- `raise_payer_dispute` — callable only by the payer raising the claim (the
+  payer must authorize the call). It opens the payer dispute record for the
+  invoice.
+- `resolve_payer_dispute` — callable by the authorized resolver for the
+  dispute (the contract's dispute resolver / admin path), which closes the
+  record with a resolution outcome.
+- `expire_dispute` — callable by anyone once the dispute's expiry has elapsed;
+  it transitions an open dispute to the expired state.
+
+### Expiry units
+
+The dispute expiry configuration is expressed in the contract's configured
+expiry units (the same unit used by the contract's dispute expiry setting).
+The expiry deadline for a payer dispute is computed from the dispute's opening
+timestamp plus the configured expiry value, interpreted in those units. When
+`expire_dispute` is invoked after that deadline, the dispute is marked expired;
+before the deadline the call is rejected. Integrators should read the
+configured expiry value and unit from the contract rather than assuming
+seconds.
+
 ## Admin Multisig Action Queue
 
 In addition to the direct pause and timelock entry points, the Split contract
@@ -224,25 +262,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 - #6: Pool Pay Cross-Invoice Limit Bypass for Blocked and Velocity-Capped Payers
 
 <!-- handsoff-issue-63 -->
-- #63: Incomplete State Clean-up During Emergency Circuit Breaker Rollbacks
+- #63: Incomplete Sta
 
-<!-- handsoff-issue-64 -->
-- #64: Silent Payout Loss in `reveal_confidential_payment` Due to Omission of Shard Storage
-
-<!-- handsoff-issue-129 -->
-- #129: `auto_resolve` Refund Action Iterates Over Unpopulated Payments Vector Stranding Tokens
-
-<!-- handsoff-issue-130 -->
-- #130: Anonymous Invoice Mode Storage Key Is Never Set Making Anonymity Queries Always False
-
-<!-- handsoff-issue-131 -->
-- #131: Referral Reward Distribution Unimplemented in Release Workflow Leaving Fees Stranded
-
-<!-- handsoff-issue-132 -->
-- #132: `set_admin_set` Allows Duplicate Signer Addresses Undermining Multisig Quorum Security
-
-<!-- handsoff-issue-267 -->
-- #267: Clamp payer history pages and handle large offsets safely
-
-<!-- handsoff-issue-268 -->
-- #268: Apply audit retention limits when appending invoice entries
+/* … truncated 861 chars — edit only what you need near the top … */
