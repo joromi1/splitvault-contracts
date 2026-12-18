@@ -251,6 +251,121 @@ impl DashboardContract {
             .expect("released_count overflow");
         dashboard.released_volume = dashboard
             .released_volume
-     
+            .checked_add(total)
+            .expect("released_volume overflow");
+        env.storage().persistent().set(&key, &dashboard);
+        refresh_aggregate_ttl(&env, &key);
 
-/* … truncated 2170 chars — edit only what you need near the top … */
+        dashboard_record_released(
+            &env,
+            &creator,
+            dashboard.released_count,
+            dashboard.released_volume,
+        );
+    }
+
+    /// Record a refund. A zero amount increments the count without adding volume.
+    pub fn record_refunded(env: Env, producer: Address, creator: Address, total: i128) {
+        require_authorized_split_contract(&env, &producer);
+        assert!(total >= 0, "negative dashboard amount");
+
+        let key = creator_dashboard_key(&creator);
+        let mut dashboard: CreatorDashboard =
+            env.storage().persistent().get(&key).unwrap_or_default();
+        dashboard.refunded_count = dashboard
+            .refunded_count
+            .checked_add(1)
+            .expect("refunded_count overflow");
+        dashboard.refunded_volume = dashboard
+            .refunded_volume
+            .checked_add(total)
+            .expect("refunded_volume overflow");
+        env.storage().persistent().set(&key, &dashboard);
+        refresh_aggregate_ttl(&env, &key);
+
+        dashboard_record_refunded(&env, &creator, dashboard.refunded_count);
+    }
+
+    /// Return the aggregate metrics for a creator, or an empty dashboard if none exist.
+    pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
+        let key = creator_dashboard_key(&creator);
+        env.storage().persistent().get(&key).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Events as _};
+    use soroban_sdk::{vec, IntoVal, Val};
+
+    fn setup(env: &Env) -> (Address, Address, Address) {
+        let admin = Address::generate(env);
+        let producer = Address::generate(env);
+        let creator = Address::generate(env);
+        let dashboard_id = env.register(DashboardContract, ());
+        let client = DashboardContractClient::new(env, &dashboard_id);
+        client.initialize(&admin, &producer);
+        (dashboard_id, producer, creator)
+    }
+
+    #[test]
+    fn separate_dashboard_instances_keep_aggregates_isolated() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let producer = Address::generate(&env);
+        let creator = Address::generate(&env);
+
+        let dashboard_a_id = env.register(DashboardContract, ());
+        let dashboard_b_id = env.register(DashboardContract, ());
+        let dashboard_a = DashboardContractClient::new(&env, &dashboard_a_id);
+        let dashboard_b = DashboardContractClient::new(&env, &dashboard_b_id);
+
+        dashboard_a.initialize(&admin, &producer);
+        dashboard_b.initialize(&admin, &producer);
+
+        // Record against dashboard A only.
+        dashboard_a.record_created(&producer, &creator, &1_000);
+        dashboard_a.record_released(&producer, &creator, &400);
+        dashboard_a.record_refunded(&producer, &creator, &100);
+
+        // Dashboard A reflects the recorded aggregates.
+        let a_view = dashboard_a.get_creator_dashboard(&creator);
+        assert_eq!(a_view.invoice_count, 1);
+        assert_eq!(a_view.total_volume, 1_000);
+        assert_eq!(a_view.released_count, 1);
+        assert_eq!(a_view.released_volume, 400);
+        assert_eq!(a_view.refunded_count, 1);
+        assert_eq!(a_view.refunded_volume, 100);
+
+        // Dashboard B, configured against the same producer, remains untouched.
+        let b_view = dashboard_b.get_creator_dashboard(&creator);
+        assert_eq!(b_view, CreatorDashboard::default());
+
+        // Events emitted by dashboard A are attributed to dashboard A's contract id.
+        let events = env.events().all();
+        let mut a_events = 0u32;
+        let mut b_events = 0u32;
+        for (contract_id, topics, data) in events.iter() {
+            if contract_id == dashboard_a_id {
+                a_events += 1;
+                let expected_topics: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    symbol_short!("dash").into_val(&env),
+                    symbol_short!("created").into_val(&env),
+                    creator.clone().into_val(&env),
+                ];
+                if topics == expected_topics {
+                    let expected_data: Val = (1u64, 1_000i128).into_val(&env);
+                    assert_eq!(data, expected_data);
+                }
+            } else if contract_id == dashboard_b_id {
+                b_events += 1;
+            }
+        }
+        assert_eq!(a_events, 3);
+        assert_eq!(b_events, 0);
+    }
+}
