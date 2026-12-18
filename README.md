@@ -195,3 +195,15 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
+
+<!-- handsoff-issue-372 -->
+- #372: Provide a supported way to detach the optional dashboard
+
+<!-- handsoff-issue-376 -->
+- #376: Verify an escrow blacklist change leaves existing refund rights intact
+
+<!-- handsoff-issue-379 -->
+- #379: Describe escrow deposit denomination for assets with different decimals
+
+<!-- handsoff-issue-380 -->
+- #380: Assert factory creator limits are isolated and enforced at the threshold
