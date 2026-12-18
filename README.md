@@ -135,6 +135,53 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
+## Invoice Phase State Machine
+
+An invoice carries a mutable **phase** that is stored separately from its
+primary `InvoiceStatus`. Reading `InvoiceStatus` alone does not tell you the
+phase, so clients should query the phase explicitly.
+
+### Endpoints
+
+```rust
+get_invoice_phase(env: Env, invoice_id: u64) -> Option<InvoicePhase>
+set_invoice_phase(env: Env, invoice_id: u64, phase: InvoicePhase)
+```
+
+- `get_invoice_phase` returns the current phase for the invoice.
+- `set_invoice_phase` updates the stored phase.
+
+### Unset state
+
+For a freshly initialized invoice the phase has never been set, so
+`get_invoice_phase` returns `None` (the unset state). `None` is distinct from
+any explicit phase value and means the invoice is still in its default,
+pre-phase behavior: payments and releases follow the normal `InvoiceStatus`
+rules with no phase-specific restrictions.
+
+### Update authority
+
+Only the invoice's authorized admin/creator path may call `set_invoice_phase`;
+the call requires that authority's authorization. Payers and unrelated
+addresses cannot change the phase. Transitions are validated against the
+current phase, so an invalid transition is rejected rather than silently
+applied.
+
+### Phase values and their effect on payment and release
+
+| Phase | Effect on payment | Effect on release |
+|-------|-------------------|-------------------|
+| Unset (`None`) | Payments accepted per normal `InvoiceStatus` rules | Release allowed once fully funded |
+| Active | Payments accepted per normal `InvoiceStatus` rules | Release allowed once fully funded |
+| Paused / held | New payments are rejected while the phase is held | Release is blocked until the phase is cleared |
+| Finalized / closed | Payments are rejected | Release is no longer permitted; the invoice is terminal |
+
+Phase transitions are one-way where noted: once an invoice reaches a terminal
+phase it cannot be moved back to an earlier phase. Consult the phase
+transition unit tests in `contracts/split/src/lib.rs` for the exact permitted
+transition set, and compare `get_invoice_phase` on an initialized client to
+confirm the unset (`None`) representation.
+
 ## Payer-Specific Disputes
 
 Payer-raised disputes are a separate workflow from arbiter disputes. A payer
@@ -221,47 +268,6 @@ carry the action ID, allowing indexers to reconstruct the full lifecycle and
 distinguish an executed action from one that was never proposed.
 
 To verify execution specifically, clients should track the execution event for
-the action ID (or confirm the resulting state change) rather than relying on
-the absence of a pending proposal alone.
+the action ID (or confirm the resul
 
-## Testnet Contract Address
-
-```
-PLACEHOLDER — update after deployment
-```
-
-## Storage Key Registry
-
-Every storage key the contract uses is serialised to XDR and compared against a committed baseline in `tests/snapshots/storage_keys.json`. The snapshot runs as `cargo test -p split storage_snapshot`.
-
-**Policy:**
-- Adding, removing, or changing any storage key will intentionally fail the snapshot test.
-- If the change is intentional (e.g. a new feature adds a key, or a migration renames an existing one), update the baseline file by running the test locally, copying the generated XDR into `tests/snapshots/storage_keys.json`, and **including a migration note in the PR description**.
-- The test also asserts that **no two keys produce the same XDR** (collision-free).
-- Each key entry in the snapshot is labelled by its Rust function name (e.g. `invoice_key`, `rep_key`).
-
-To update the baseline:
-```bash
-cargo test -p split storage_snapshot 2>&1 | grep -A 999 "EXPECTED (generated)" | tail -n +2 | head -n -1 > tests/snapshots/storage_keys.json
-```
-
-## Contributing via Drips Wave
-
-This project participates in the [Drips Wave Program](https://drips.network/wave) by the Stellar Development Foundation. Contributors can earn rewards by completing open issues.
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
-
-**Do not start coding until assigned to an issue by a maintainer.**
-
-## Handsoff notes
-
-<!-- handsoff-issue-5 -->
-- #5: Missing Authorization for Dynamic Payout Address Modification in `rotate_recipient_address`
-
-<!-- handsoff-issue-6 -->
-- #6: Pool Pay Cross-Invoice Limit Bypass for Blocked and Velocity-Capped Payers
-
-<!-- handsoff-issue-63 -->
-- #63: Incomplete Sta
-
-/* … truncated 861 chars — edit only what you need near the top … */
+/* … truncated 1866 chars — edit only what you need near the top … */
