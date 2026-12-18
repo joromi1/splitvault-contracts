@@ -135,6 +135,45 @@ get_invoice(env: Env, invoice_id: u64) -> Invoice
 
 Returns the full invoice struct.
 
+## Factory Deployment to Registry Discovery Handoff
+
+Deploying an invoice contract through the Factory and making it discoverable
+through the Registry are **two separate steps**. Deployment alone does not
+populate the Registry's discovery list.
+
+### Transaction sequence
+
+1. **Deploy via Factory.** Call `deploy_invoice_contract` on the Factory
+   contract. The Factory records the deployed address internally; this is the
+   Factory-side source of truth, readable via `get_deployments`.
+2. **Register via Registry.** After the deployment transaction succeeds, the
+   creator submits a separate registration transaction to the Registry's
+   creator-authorized registration path. Only this step adds the address to the
+   Registry's discovery list.
+
+### Creator identity
+
+Registry registration is creator-authorized: the registration transaction must
+be authorized by the same creator identity that deployed the contract through
+the Factory. A client that deploys under one identity and attempts to register
+under another will be rejected by the Registry.
+
+### Retry state after a successful deployment
+
+If the Factory deployment succeeds but the Registry registration fails or is
+not yet submitted, the deployed address is **not lost**: it remains
+recorded in the Factory and discoverable via `get_deployments`. Registration
+can be retried later without redeploying the contract — the client should read
+the address from `get_deployments` and resubmit the Registry registration
+transaction under the creator identity.
+
+### Testing the handoff
+
+Drive the handoff with a Factory fixture and a Registry client: confirm the
+deployed address appears in Factory (`get_deployments`) first, and appears in
+Registry's discovery list only after the separate creator-authorized
+registration transaction.
+
 ## Testnet Contract Address
 
 ```
