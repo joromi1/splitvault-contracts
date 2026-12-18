@@ -53,10 +53,13 @@ fuzz_target!(|input: Input| {
     let mut options = default_options(&env);
     options.bonus_pool = input.bonus_pool as i128;
     options.bonus_max_payers = input.bonus_max_payers;
-    options.min_funding_bps = Some((input.min_funding_bps % 10_001) as u32);
-    options.penalty_bps = Some((input.penalty_bps % 10_001) as u32);
-    options.insurance_premium_bps = Some((input.insurance_premium_bps % 10_001) as u32);
-    options.tax_bps = Some((input.tax_bps % 10_001) as u32);
+    // Issue #284: pass raw basis-point values without modulo reduction so both
+    // valid boundary values (9_999, 10_000) and out-of-range values (>= 10_001)
+    // reach contract validation directly.
+    options.min_funding_bps = Some(input.min_funding_bps as u32);
+    options.penalty_bps = Some(input.penalty_bps as u32);
+    options.insurance_premium_bps = Some(input.insurance_premium_bps as u32);
+    options.tax_bps = Some(input.tax_bps as u32);
     if input.tax_authority_set {
         options.tax_authority = Some(Address::generate(&env));
     }

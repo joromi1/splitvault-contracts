@@ -26,19 +26,30 @@
 //! preserved: the entry is marked `retired` and kept in persistent storage, and
 //! a retirement record is appended to the payer's history so the original
 //! upheld decision remains auditable.
-=======
+//!
+//! # Public Rust Library Exports (Issue #291)
+//!
+//! External Rust consumers and integration tests can import the contract,
+//! generated client, error enum, and data types from the crate root
+//! (`invoice_escrow::Error`, `invoice_escrow::EscrowInvoice`,
+//! `invoice_escrow::EscrowStatus`, etc.) or via the [`errors`] and [`types`]
+//! modules.
 
 #![no_std]
 
-mod errors;
-mod types;
+pub mod errors;
+pub mod types;
 
 #[cfg(test)]
 mod test;
 
-use errors::Error;
+pub use errors::Error;
+pub use types::{
+    AdminTransferAcceptedEvent, AdminTransferCancelledEvent, AdminTransferProposedEvent,
+    BlacklistEntry, BlacklistRetirement, EscrowInvoice, EscrowReleased, EscrowStatus,
+    InvoiceCreatedEvent,
+};
 use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, BytesN, Env, Symbol, Vec};
-use types::{BlacklistEntry, EscrowInvoice, EscrowReleased, EscrowStatus};
 
 // ---------------------------------------------------------------------------
 // Storage key helpers
