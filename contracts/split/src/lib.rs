@@ -12371,6 +12371,20 @@ impl SplitContract {
         let total: i128 = old_invoice.amounts.iter().sum();
         let carried_amount = total.saturating_sub(old_invoice.funded).max(0);
 
+        // Validate that any non-empty staged-release schedule still sums to
+        // 10,000 bps (100%). Because `release_stages` stores basis points rather
+        // than absolute amounts, preserving the ordered schedule scales each
+        // stage proportionally to `carried_amount` while resetting progress.
+        if !old_invoice.release_stages.is_empty() {
+            let total_bps: u32 = old_invoice
+                .release_stages
+                .iter()
+                .fold(0u32, |a, b| a.saturating_add(b));
+            if let Err(e) = validation::assert_bps_total(total_bps) {
+                env.panic_with_error(e);
+            }
+        }
+
         let mut new_amounts: Vec<i128> = Vec::new(&env);
         if carried_amount > 0 && total > 0 {
             let mut distributed: i128 = 0;
@@ -13787,6 +13801,17 @@ impl SplitContract {
             }
         }
         0
+    }
+
+    /// Issue #369: Return the successor invoice ID for a manually renewed
+    /// invoice, if any.
+    ///
+    /// Reads `renewed_to_key(invoice_id)` directly from persistent storage,
+    /// preserving the `u64` invoice ID namespace and remaining readable even
+    /// after normal source finalization. Returns `None` before renewal or for
+    /// unrelated/non-existent invoice IDs.
+    pub fn get_renewed_invoice_id(env: Env, invoice_id: u64) -> Option<u64> {
+        env.storage().persistent().get(&renewed_to_key(invoice_id))
     }
 
     /// Issue #680: Partition `invoice_id`'s tranches into those already

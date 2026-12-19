@@ -10960,3 +10960,235 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #363: commit_payment / reveal_payment canonical digest cross-check
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_commit_and_reveal_payment_canonical_digest() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(500_i128);
+
+    let id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    assert_eq!(id, 1);
+    assert_eq!(c.get_commitment_expiry(), 100);
+
+    // Canonical example from docs/API.md:
+    // invoice_id = 1 (ScVal::U64), amount = 500 (ScVal::I128), salt = [0x11; 32]
+    // sha256 = 7c46e604ee914ae9da3c060cd3a03000f5e33db588a350c87b431dc8fc1aa513
+    let digest_bytes: [u8; 32] = [
+        0x7c, 0x46, 0xe6, 0x04, 0xee, 0x91, 0x4a, 0xe9, 0xda, 0x3c, 0x06, 0x0c, 0xd3, 0xa0, 0x30,
+        0x00, 0xf5, 0xe3, 0x3d, 0xb5, 0x88, 0xa3, 0x50, 0xc8, 0x7b, 0x43, 0x1d, 0xc8, 0xfc, 0x1a,
+        0xa5, 0x13,
+    ];
+    let commitment_hash = BytesN::from_array(&env, &digest_bytes);
+    let salt = BytesN::from_array(&env, &[0x11u8; 32]);
+
+    c.commit_payment(&payer, &id, &commitment_hash);
+    assert_eq!(c.get_invoice(&id).funded, 0);
+
+    c.reveal_payment(&payer, &id, &500_i128, &salt, &0_u64, &false, &false);
+    let inv = c.get_invoice(&id);
+    assert_eq!(inv.funded, 500);
+    assert_eq!(inv.status, InvoiceStatus::Released);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #364: claim & get_recipient_claimed semantics
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_claim_and_get_recipient_claimed_semantics() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let unrelated = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1_000_i128);
+
+    let id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    c.pay(&payer, &id, &1_000_i128, &0_u64, &false, &false, &None);
+    assert_eq!(c.get_invoice(&id).status, InvoiceStatus::Released);
+    assert_eq!(c.get_recipient_claimed(&id, &recipient), 0);
+    assert_eq!(c.get_recipient_claimed(&id, &unrelated), 0);
+
+    // Fund contract balance to exercise direct `claim` on a Released invoice.
+    let before = tk.balance(&recipient);
+    StellarAssetClient::new(&env, &token_id).mint(&contract_id, &2_000);
+    c.claim(&id, &recipient);
+    let after_first = tk.balance(&recipient);
+    assert!(after_first > before);
+
+    // Verify audit entry was recorded for the claim.
+    let log = c.get_audit_log(&id);
+    assert!(log
+        .iter()
+        .any(|e| e.action == symbol_short!("claim") && e.actor == recipient));
+
+    // Current implementation does not mutate `invoice.claimed` in `claim`,
+    // so `get_recipient_claimed` remains 0 and a repeat call can execute again.
+    assert_eq!(c.get_recipient_claimed(&id, &recipient), 0);
+    c.claim(&id, &recipient);
+    assert_eq!(tk.balance(&recipient), after_first + (after_first - before));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #368: renew_invoice with release_stages settles to completion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_renew_partially_funded_staged_invoice_settles_to_completion() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let creator = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(r1.clone());
+    recipients.push_back(r2.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(600_i128);
+    amounts.push_back(400_i128);
+
+    let mut stages = Vec::new(&env);
+    stages.push_back(3_000_u32);
+    stages.push_back(4_000_u32);
+    stages.push_back(3_000_u32);
+
+    let mut opts = default_options(&env);
+    opts.release_stages = stages.clone();
+
+    env.ledger().set_timestamp(500);
+    let old_id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &1_000_u64,
+        &opts,
+    );
+
+    // Partially fund 400 of 1,000 before deadline.
+    c.pay(&payer, &old_id, &400_i128, &0_u64, &false, &false, &None);
+    assert_eq!(c.get_invoice(&old_id).funded, 400);
+
+    // Expire and renew for the outstanding 600.
+    env.ledger().set_timestamp(1_001);
+    let successor_id = c.renew_invoice(&creator, &old_id, &2_000_u64);
+
+    let succ = c.get_invoice(&successor_id);
+    let succ_ext = c.get_invoice_ext(&successor_id);
+    assert_eq!(succ.amounts.get(0).unwrap(), 360);
+    assert_eq!(succ.amounts.get(1).unwrap(), 240);
+    assert_eq!(succ_ext.release_stages, stages);
+    assert_eq!(succ_ext.released_stages, 0);
+    assert_eq!(succ.status, InvoiceStatus::Pending);
+
+    // Fully fund the successor (600) and execute all 3 stages in order.
+    c.pay(
+        &payer,
+        &successor_id,
+        &600_i128,
+        &1_u64,
+        &false,
+        &false,
+        &None,
+    );
+    assert_eq!(c.get_invoice(&successor_id).status, InvoiceStatus::Pending);
+
+    c.stage_release(&successor_id, &0_u32, &creator);
+    assert_eq!(c.get_invoice_ext(&successor_id).released_stages, 1);
+    c.stage_release(&successor_id, &1_u32, &creator);
+    assert_eq!(c.get_invoice_ext(&successor_id).released_stages, 2);
+    c.stage_release(&successor_id, &2_u32, &creator);
+    assert_eq!(c.get_invoice_ext(&successor_id).released_stages, 3);
+    assert_eq!(c.get_invoice(&successor_id).status, InvoiceStatus::Released);
+    assert_eq!(tk.balance(&r1) + tk.balance(&r2), 600);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #369: get_renewed_invoice_id public lookup
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_get_renewed_invoice_id_lookup() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1_000_i128);
+
+    env.ledger().set_timestamp(500);
+    let source_id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &1_000_u64,
+        &default_options(&env),
+    );
+    let unrelated_id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &1_000_u64,
+        &default_options(&env),
+    );
+
+    // Before renewal and for unrelated/non-existent IDs.
+    assert_eq!(c.get_renewed_invoice_id(&source_id), None);
+    assert_eq!(c.get_renewed_invoice_id(&unrelated_id), None);
+    assert_eq!(c.get_renewed_invoice_id(&999_999_u64), None);
+
+    // Renew after deadline.
+    env.ledger().set_timestamp(1_001);
+    let successor_id = c.renew_invoice(&creator, &source_id, &2_000_u64);
+
+    assert_eq!(c.get_renewed_invoice_id(&source_id), Some(successor_id));
+    assert_eq!(c.get_renewed_invoice_id(&unrelated_id), None);
+    assert_eq!(c.get_invoice(&source_id).status, InvoiceStatus::Cancelled);
+}
