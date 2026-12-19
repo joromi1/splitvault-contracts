@@ -10960,3 +10960,104 @@ fn compute_budget_measurements() {
         report("get_stats");
     }
 }
+
+#[test]
+fn test_403_get_rate_limit_and_boundary() {
+    let (env, contract_id, token_id) = setup();
+    let admin = init_with_admin(&env, &contract_id, &token_id);
+    let c = client(&env, &contract_id);
+
+    // Before configuration, rate limiting is disabled.
+    assert_eq!(c.get_rate_limit(), (0, 0));
+
+    // Nonzero update.
+    c.set_rate_limit(&admin, &10_u32, &2_u32);
+    let (window_ledgers, max_payments) = c.get_rate_limit();
+    assert_eq!((window_ledgers, max_payments), (10, 2));
+
+    // Verify payment boundary against reported settings.
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(300_i128);
+    let invoice_id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &300_i128);
+
+    env.ledger().set_sequence_number(100);
+    c.pay(&payer, &invoice_id, &100_i128, &1, &false, &false, &None);
+    c.pay(&payer, &invoice_id, &100_i128, &2, &false, &false, &None);
+
+    // Third payment within the reported window must be rejected.
+    let third = c.try_pay(&payer, &invoice_id, &100_i128, &3, &false, &false, &None);
+    assert!(third.is_err());
+
+    // Advancing by window_ledgers clears the window and allows payment.
+    env.ledger().set_sequence_number(100 + window_ledgers);
+    c.pay(&payer, &invoice_id, &100_i128, &4, &false, &false, &None);
+
+    // Disabling via max_payments = 0 or (0, 0) reports (0, 0).
+    c.set_rate_limit(&admin, &10_u32, &0_u32);
+    assert_eq!(c.get_rate_limit(), (0, 0));
+    c.set_rate_limit(&admin, &0_u32, &0_u32);
+    assert_eq!(c.get_rate_limit(), (0, 0));
+}
+
+#[test]
+fn test_404_get_sweep_timeout_and_boundary() {
+    let (env, contract_id, token_id) = setup();
+    let admin = init_with_admin(&env, &contract_id, &token_id);
+    let c = client(&env, &contract_id);
+
+    // Default delay matches DEFAULT_SWEEP_TIMEOUT_LEDGERS.
+    assert_eq!(c.get_sweep_timeout(), 120_960_u32);
+
+    // Updated delay is reflected by get_sweep_timeout.
+    c.set_sweep_timeout(&admin, &50_u32);
+    let delay = c.get_sweep_timeout();
+    assert_eq!(delay, 50_u32);
+
+    // Create an invoice and record a failed payout at ledger 100.
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(500_i128);
+    let invoice_id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_999_u64,
+        &default_options(&env),
+    );
+    StellarAssetClient::new(&env, &token_id).mint(&contract_id, &500_i128);
+
+    let last_failed: u32 = 100;
+    env.ledger().set_sequence_number(last_failed);
+    env.as_contract(&contract_id, || {
+        record_failed_payout(&env, invoice_id, &recipient, 500_i128, "TransferFailed");
+        env.storage()
+            .persistent()
+            .set(&last_failed_ledger_key(invoice_id), &last_failed);
+    });
+
+    // At last_failed + delay, sweep is not yet eligible (requires strictly greater).
+    env.ledger().set_sequence_number(last_failed + delay);
+    assert!(c.try_sweep_unclaimed_funds(&admin, &invoice_id).is_err());
+
+    // One ledger past last_failed + delay, sweep succeeds.
+    env.ledger().set_sequence_number(last_failed + delay + 1);
+    let swept = c.sweep_unclaimed_funds(&admin, &invoice_id);
+    assert_eq!(swept, 500_i128);
+}
