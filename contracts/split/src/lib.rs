@@ -5499,29 +5499,34 @@ impl SplitContract {
 
     /// Migrate a legacy (pre-version) invoice to the current schema.
     ///
-    /// Reads the stored invoice under the old layout, rewrites it with
-    /// `version = 1` and all other fields preserved. Safe to call multiple
-    /// times — already-migrated invoices are a no-op. Requires admin auth.
+    /// Inspects the stored raw value without an aborting typed read, upgrades
+    /// `LegacyInvoice` records to the current schema, and treats
+    /// already-migrated (`version >= 1`) invoices as a no-op. Panics with a
+    /// defined message on missing or unreadable records. Requires admin auth.
     pub fn migrate_invoice(env: Env, admin: Address, invoice_id: u64) {
         require_admin_role(&env, &admin, AdminRole::SuperAdmin);
 
-        // Already migrated?
-        if let Some(core) = env
+        let key = invoice_key(invoice_id);
+        let raw: Val = env
             .storage()
             .persistent()
-            .get::<_, InvoiceCore>(&invoice_key(invoice_id))
-        {
+            .get(&key)
+            .expect("invoice not found");
+
+        let map = Map::<Symbol, Val>::try_from_val(&env, &raw)
+            .unwrap_or_else(|_| panic!("unreadable invoice record"));
+
+        if map.contains_key(symbol_short!("version")) {
+            let core = InvoiceCore::try_from_val(&env, &raw)
+                .unwrap_or_else(|_| panic!("unreadable invoice record"));
             if core.version >= 1 {
                 return;
             }
+            panic!("unsupported invoice version");
         }
 
-        // Read legacy (pre-version) format and upgrade.
-        let legacy: LegacyInvoice = env
-            .storage()
-            .persistent()
-            .get(&invoice_key(invoice_id))
-            .expect("invoice not found");
+        let legacy = LegacyInvoice::try_from_val(&env, &raw)
+            .unwrap_or_else(|_| panic!("unreadable invoice record"));
 
         let invoice = Invoice::from_legacy(legacy, &env);
         save_invoice(&env, invoice_id, &invoice);

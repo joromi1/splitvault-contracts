@@ -1451,6 +1451,147 @@ fn test_bonus_pool_zero_behaves_identically() {
     assert_eq!(tk.balance(&recipient), 100);
 }
 
+#[test]
+fn test_migrate_invoice_upgrades_legacy_record_and_is_idempotent() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let treasury = Address::generate(&env);
+
+    c.initialize(
+        &admin, &0_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    let legacy_id = 42_u64;
+    let legacy = LegacyInvoice {
+        creator: creator.clone(),
+        co_creators: soroban_sdk::vec![&env],
+        recipients: soroban_sdk::vec![&env, recipient.clone()],
+        amounts: soroban_sdk::vec![&env, 500_i128],
+        tokens: soroban_sdk::vec![&env, token_id.clone()],
+        deadline: 9_999,
+        funded: 250_i128,
+        status: InvoiceStatus::Partial,
+        payments: soroban_sdk::vec![&env],
+        drip_duration: None,
+        release_timestamp: None,
+        claimed: soroban_sdk::vec![&env, 0_i128],
+        frozen: false,
+        completion_time: None,
+        allow_early_withdrawal: false,
+        bonus_pool: 0,
+        bonus_max_payers: 0,
+        prerequisite_id: None,
+        tranches: soroban_sdk::vec![&env],
+        released_bps: 0,
+        stake_amount: 0,
+        referrer: None,
+        tax_bps: 0,
+        tax_authority: None,
+        insurance_premium_bps: 0,
+        insurance_fund: 0,
+        smart_route: false,
+    };
+
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&invoice_key(legacy_id), &legacy);
+    });
+
+    // First migration upgrades the pre-version record without aborting on InvoiceCore decode.
+    c.migrate_invoice(&admin, &legacy_id);
+
+    env.as_contract(&contract_id, || {
+        let core: InvoiceCore = env
+            .storage()
+            .persistent()
+            .get(&invoice_key(legacy_id))
+            .expect("migrated core missing");
+        assert!(core.version >= 1);
+    });
+
+    let inv = c.get_invoice(&legacy_id);
+    assert_eq!(inv.creator, creator);
+    assert_eq!(inv.recipients.get_unchecked(0), recipient);
+    assert_eq!(inv.amounts.get_unchecked(0), 500_i128);
+    assert_eq!(inv.funded, 250_i128);
+    assert_eq!(inv.deadline, 9_999);
+    assert_eq!(inv.status, InvoiceStatus::Partial);
+
+    // Second migration is idempotent.
+    c.migrate_invoice(&admin, &legacy_id);
+    let inv_after = c.get_invoice(&legacy_id);
+    assert_eq!(inv_after.creator, creator);
+    assert_eq!(inv_after.recipients.get_unchecked(0), recipient);
+    assert_eq!(inv_after.funded, 250_i128);
+    assert_eq!(inv_after.deadline, 9_999);
+}
+
+#[test]
+#[should_panic(expected = "invoice not found")]
+fn test_migrate_invoice_missing_record_panics() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    c.initialize(
+        &admin, &0_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    c.migrate_invoice(&admin, &999_u64);
+}
+
+#[test]
+#[should_panic(expected = "unreadable invoice record")]
+fn test_migrate_invoice_unreadable_non_map_panics() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    c.initialize(
+        &admin, &0_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    let bad_id = 77_u64;
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&invoice_key(bad_id), &42_u32);
+    });
+
+    c.migrate_invoice(&admin, &bad_id);
+}
+
+#[test]
+#[should_panic(expected = "unreadable invoice record")]
+fn test_migrate_invoice_unreadable_map_panics() {
+    let (env, contract_id, token_id) = setup();
+    let c = client(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    c.initialize(
+        &admin, &0_i128, &treasury, &token_id, &0_u32, &None, &0_u32, &0_u32, &0_u64,
+    );
+
+    let bad_id = 78_u64;
+    env.as_contract(&contract_id, || {
+        let mut bad_map = soroban_sdk::Map::<Symbol, u32>::new(&env);
+        bad_map.set(symbol_short!("unknown"), 1_u32);
+        env.storage()
+            .persistent()
+            .set(&invoice_key(bad_id), &bad_map);
+    });
+
+    c.migrate_invoice(&admin, &bad_id);
+}
+
 // ---------------------------------------------------------------------------
 // Invoice groups
 // ---------------------------------------------------------------------------
