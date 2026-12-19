@@ -4827,6 +4827,17 @@ impl SplitContract {
         }
     }
 
+    /// Issue #439: Return both `InvoiceSnapshot` and `InvoiceExt3` in a single
+    /// invocation so callers observe a consistent ledger state.
+    pub fn get_consolidated_snapshot(
+        env: Env,
+        invoice_id: u64,
+    ) -> types::ConsolidatedInvoiceSnapshot {
+        let snapshot = Self::get_invoice_snapshot(env.clone(), invoice_id);
+        let ext3 = Self::get_invoice_ext3(env, invoice_id);
+        types::ConsolidatedInvoiceSnapshot { snapshot, ext3 }
+    }
+
     /// Returns the creator-defined payment window `(open_at, close_at)` for an
     /// invoice, if configured (issue #430). Either or both may be `None`.
     pub fn get_payment_window(env: Env, invoice_id: u64) -> (Option<u64>, Option<u64>) {
@@ -9618,19 +9629,24 @@ impl SplitContract {
             "only creator can modify allowlist"
         );
 
-        // No-op if allowed_payers is None (open invoice)
+        // No-op if allowed_payers is None (open invoice) or payer is absent
         if let Some(ref mut whitelist) = invoice.allowed_payers {
             let mut new_whitelist: Vec<Address> = Vec::new(&env);
+            let mut removed = false;
             for p in whitelist.iter() {
                 if p != payer {
                     new_whitelist.push_back(p.clone());
+                } else {
+                    removed = true;
                 }
             }
-            invoice.allowed_payers = Some(new_whitelist);
-            save_invoice(&env, invoice_id, &invoice);
-            append_audit_entry(&env, invoice_id, symbol_short!("rem_payer"), &creator);
-            // Issue #309: emit AllowlistUpdated event on removal
-            events::allowlist_updated(&env, invoice_id, &creator, &payer, false);
+            if removed {
+                invoice.allowed_payers = Some(new_whitelist);
+                save_invoice(&env, invoice_id, &invoice);
+                append_audit_entry(&env, invoice_id, symbol_short!("rem_payer"), &creator);
+                // Issue #309 / #437: emit AllowlistUpdated event only on actual removal
+                events::allowlist_updated(&env, invoice_id, &creator, &payer, false);
+            }
         }
     }
 
@@ -12604,6 +12620,11 @@ impl SplitContract {
     }
 
     /// Place a bid on an active auction for an expired invoice.
+    ///
+    /// Accepted bids are appended to `invoice.bids` in insertion order (`push_back`),
+    /// and each accepted bid appends a `"bid"` audit entry in the same order. Indexers
+    /// can therefore use the `bids` array index (0 = earliest) as the canonical
+    /// insertion order.
     pub fn place_bid(env: Env, bidder: Address, invoice_id: u64, amount: i128) {
         require_not_paused(&env);
         bidder.require_auth();
@@ -12638,6 +12659,12 @@ impl SplitContract {
     }
 
     /// Settle an auction after the 24-hour auction window ends.
+    ///
+    /// # Tie-breaking rule (issue #440)
+    /// Bids are scanned in append order (`0..invoice.bids.len()`) using a strict
+    /// greater-than comparison (`bid.amount > highest_amount`). Consequently, if
+    /// multiple accepted bids share the highest amount, the **first (earliest)
+    /// accepted bid** in `invoice.bids` wins the tie, and all other bids are refunded.
     pub fn settle_auction(env: Env, invoice_id: u64) {
         require_not_paused(&env);
 
@@ -13809,14 +13836,36 @@ impl SplitContract {
     }
 
     /// Return the total amount contributed by `payer` toward `invoice_id`.
+    ///
+    /// Issue #438: Reads only `InvoiceCore` and the target payer's deterministic
+    /// payment shard (`compute_shard_id`), avoiding hydration of unrelated shards
+    /// or extension records, while preserving compatibility with legacy unsharded
+    /// invoices that store payments inline in `InvoiceCore.payments`.
     pub fn get_payer_total(env: Env, invoice_id: u64, payer: Address) -> i128 {
-        let invoice = load_invoice(&env, invoice_id);
-        invoice
+        let core: InvoiceCore = env
+            .storage()
+            .persistent()
+            .get(&invoice_key(invoice_id))
+            .unwrap_or_else(|| {
+                env.storage()
+                    .instance()
+                    .get(&invoice_key(invoice_id))
+                    .expect("invoice not found")
+            });
+        let shard_id = compute_shard_id(&env, &payer);
+        let shard_payments = load_payment_shard(&env, invoice_id, shard_id);
+        let shard_total: i128 = shard_payments
+            .iter()
+            .filter(|p| p.payer == payer)
+            .map(|p| p.amount)
+            .sum();
+        let legacy_total: i128 = core
             .payments
             .iter()
             .filter(|p| p.payer == payer)
             .map(|p| p.amount)
-            .sum()
+            .sum();
+        shard_total + legacy_total
     }
 
     pub fn get_twafr(env: Env, invoice_id: u64) -> i128 {

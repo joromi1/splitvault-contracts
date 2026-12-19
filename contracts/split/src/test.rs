@@ -10895,6 +10895,250 @@ fn test_247_estimate_compute_max_valid_inputs_are_finite() {
     assert!(estimate.memory < u64::MAX);
 }
 
+// ---------------------------------------------------------------------------
+// Issue #437 — emit allowlist removal event only when membership changes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_437_remove_allowed_payer_absent_is_noop() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer1 = Address::generate(&env);
+    let payer2 = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    env.ledger().set_timestamp(1_000);
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 300, &token_id, 9_999);
+    c.add_allowed_payer(&creator, &id, &payer1);
+    c.add_allowed_payer(&creator, &id, &payer2);
+
+    let events_before = env.events().all().len();
+    let audit_before = c.get_invoice_snapshot(&id).audit_log.len();
+
+    // First removal of present payer1: emits event and appends audit entry.
+    c.remove_allowed_payer(&creator, &id, &payer1);
+    let events_after_first = env.events().all().len();
+    let audit_after_first = c.get_invoice_snapshot(&id).audit_log.len();
+    assert_eq!(events_after_first, events_before + 1);
+    assert_eq!(audit_after_first, audit_before + 1);
+
+    // Second removal of now-absent payer1: no-op, no event or audit entry.
+    c.remove_allowed_payer(&creator, &id, &payer1);
+    assert_eq!(env.events().all().len(), events_after_first);
+    assert_eq!(
+        c.get_invoice_snapshot(&id).audit_log.len(),
+        audit_after_first
+    );
+
+    let payers = c.get_invoice_ext(&id).allowed_payers.unwrap();
+    assert_eq!(payers.len(), 1);
+    assert_eq!(payers.get(0).unwrap(), payer2);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #438 — read one payer's total without hydrating every payment shard
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_438_get_payer_total_sharded_legacy_and_budget() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let payer1 = Address::generate(&env);
+    let payer2 = Address::generate(&env);
+    let nonpayer = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&payer1, &1_000);
+    StellarAssetClient::new(&env, &token_id).mint(&payer2, &1_000);
+    env.ledger().set_timestamp(1_000);
+
+    // Sharded invoice with multiple payers and a nonpayer.
+    let id1 = make_invoice(&env, &c, &creator, &recipient, 1_000, &token_id, 9_999);
+    c.pay(&payer1, &id1, &200_i128, &0_u64, &false, &false, &None);
+    c.pay(&payer1, &id1, &150_i128, &1_u64, &false, &false, &None);
+    c.pay(&payer2, &id1, &100_i128, &2_u64, &false, &false, &None);
+
+    assert_eq!(c.get_payer_total(&id1, &payer1), 350);
+    assert_eq!(c.get_payer_total(&id1, &payer2), 100);
+    assert_eq!(c.get_payer_total(&id1, &nonpayer), 0);
+
+    // Budget assertion: populating all other payment shards on a second invoice
+    // must not add storage read entries or read bytes when querying payer1.
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 10_000, &token_id, 9_999);
+    c.pay(&payer1, &id2, &200_i128, &0_u64, &false, &false, &None);
+
+    env.cost_estimate().budget().reset_default();
+    let _ = c.get_payer_total(&id2, &payer1);
+    let single_shard_reads = env.cost_estimate().resources().read_entries;
+    let single_shard_read_bytes = env.cost_estimate().resources().read_bytes;
+
+    // Populate every shard on id2 with unrelated payments.
+    env.as_contract(&contract_id, || {
+        for shard in 0..SHARD_COUNT {
+            let key = pay_shard_key(id2, shard);
+            let mut payments: Vec<Payment> = env
+                .storage()
+                .persistent()
+                .get(&key)
+                .unwrap_or_else(|| Vec::new(&env));
+            payments.push_back(Payment {
+                payer: Address::generate(&env),
+                amount: 50,
+                timestamp: 1_000,
+                nonce: shard,
+            });
+            env.storage().persistent().set(&key, &payments);
+        }
+    });
+
+    env.cost_estimate().budget().reset_default();
+    assert_eq!(c.get_payer_total(&id2, &payer1), 200);
+    let all_shards_reads = env.cost_estimate().resources().read_entries;
+    let all_shards_read_bytes = env.cost_estimate().resources().read_bytes;
+    assert_eq!(all_shards_reads, single_shard_reads);
+    assert_eq!(all_shards_read_bytes, single_shard_read_bytes);
+
+    // Legacy unsharded invoice fallback: payments stored inline in InvoiceCore.payments.
+    let legacy_id = make_invoice(&env, &c, &creator, &recipient, 500, &token_id, 9_999);
+    env.as_contract(&contract_id, || {
+        let mut core: types::InvoiceCore = env
+            .storage()
+            .persistent()
+            .get(&invoice_key(legacy_id))
+            .unwrap();
+        core.payments.push_back(Payment {
+            payer: payer1.clone(),
+            amount: 250,
+            timestamp: 1_000,
+            nonce: 0,
+        });
+        env.storage()
+            .persistent()
+            .set(&invoice_key(legacy_id), &core);
+    });
+    assert_eq!(c.get_payer_total(&legacy_id, &payer1), 250);
+    assert_eq!(c.get_payer_total(&legacy_id, &nonpayer), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #440 — equal-price auction bids break ties in favor of first bid
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_440_settle_auction_equal_bids_first_wins() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+    let tk = token_client(&env, &token_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let bidder1 = Address::generate(&env);
+    let bidder2 = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &200);
+    StellarAssetClient::new(&env, &token_id).mint(&contract_id, &300);
+    env.ledger().set_timestamp(1_000);
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 500, &token_id, 9_999);
+    c.pay(&payer, &id, &200_i128, &0_u64, &false, &false, &None);
+
+    // Seed two equal-amount bids in append order: bidder1 first, bidder2 second.
+    env.as_contract(&contract_id, || {
+        let mut ext2: types::InvoiceExt2 = env
+            .storage()
+            .persistent()
+            .get(&invoice_ext2_key(id))
+            .unwrap();
+        ext2.auction_on_expiry = true;
+        ext2.auction_end = 2_000;
+        ext2.bids = Vec::from_array(
+            &env,
+            [
+                types::Bid {
+                    bidder: bidder1.clone(),
+                    amount: 150,
+                },
+                types::Bid {
+                    bidder: bidder2.clone(),
+                    amount: 150,
+                },
+            ],
+        );
+        env.storage().persistent().set(&invoice_ext2_key(id), &ext2);
+    });
+
+    env.ledger().set_timestamp(2_001);
+    c.settle_auction(&id);
+
+    assert_eq!(tk.balance(&bidder1), 200);
+    assert_eq!(tk.balance(&bidder2), 150);
+    assert_eq!(c.get_invoice(&id).status, InvoiceStatus::Refunded);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #439 — consolidated snapshot returns InvoiceSnapshot and InvoiceExt3
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_439_get_consolidated_invoice_snapshot_matches_readers() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let payer = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &200);
+    env.ledger().set_timestamp(1_000);
+    env.ledger().set_sequence_number(100);
+
+    let mut opts = default_options(&env);
+    opts.release_delay_ledgers = Some(25);
+    opts.metadata_hash = Some(BytesN::from_array(&env, &[0xAB; 32]));
+    let id = c.create_invoice(
+        &creator,
+        &Vec::from_array(&env, [recipient.clone()]),
+        &Vec::from_array(&env, [200_i128]),
+        &token_id,
+        &9_999_u64,
+        &opts,
+    );
+    c.pay(&payer, &id, &200_i128, &0_u64, &false, &false, &None);
+
+    let consolidated = c.get_consolidated_snapshot(&id);
+    let snap = c.get_invoice_snapshot(&id);
+    let ext3 = c.get_invoice_ext3(&id);
+
+    assert_eq!(consolidated.snapshot.core.id, snap.core.id);
+    assert_eq!(consolidated.snapshot.core.funded, snap.core.funded);
+    assert_eq!(consolidated.snapshot.core.status, snap.core.status);
+    assert_eq!(
+        consolidated.snapshot.ext.allowed_payers,
+        snap.ext.allowed_payers
+    );
+    assert_eq!(
+        consolidated.snapshot.ext2.min_payment,
+        snap.ext2.min_payment
+    );
+    assert_eq!(consolidated.snapshot.audit_log.len(), snap.audit_log.len());
+
+    assert_eq!(
+        consolidated.ext3.release_delay_ledgers,
+        ext3.release_delay_ledgers
+    );
+    assert_eq!(consolidated.ext3.funded_at_ledger, ext3.funded_at_ledger);
+    assert_eq!(consolidated.ext3.unlock_at_ledger, ext3.unlock_at_ledger);
+    assert_eq!(consolidated.ext3.metadata_hash, ext3.metadata_hash);
+    assert_eq!(consolidated.ext3.paid_recipients, ext3.paid_recipients);
+    assert_eq!(consolidated.ext3.release_delay_ledgers, Some(25));
+    assert_eq!(consolidated.ext3.funded_at_ledger, Some(100));
+    assert_eq!(consolidated.ext3.unlock_at_ledger, Some(125));
+}
+
 /// Meter the current release WASM in the Soroban test host.
 #[test]
 #[ignore = "requires the release WASM built by the compute budget workflow"]

@@ -1608,6 +1608,7 @@ impl Invoice {
 /// independently, without needing to re-serialize or migrate the whole struct. It keeps
 /// `InvoiceCore`/`InvoiceExt`/`InvoiceExt2`'s existing XDR layouts completely untouched,
 /// since none of these new fields share storage with them.
+/// Issue #327 / #329 / #330: Extended per-invoice state.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct InvoiceExt3 {
@@ -1622,6 +1623,15 @@ pub struct InvoiceExt3 {
     pub metadata_hash: Option<BytesN<32>>,
     /// Issue #330: recipients whose share has already been transferred.
     pub paid_recipients: Vec<Address>,
+}
+
+/// Issue #439: Consolidated snapshot combining `InvoiceSnapshot` and `InvoiceExt3`
+/// in a single atomic read invocation.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct ConsolidatedInvoiceSnapshot {
+    pub snapshot: InvoiceSnapshot,
+    pub ext3: InvoiceExt3,
 }
 
 /// Issue #562: Tombstone record for soft-deleted invoices.
