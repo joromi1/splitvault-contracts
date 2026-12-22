@@ -57,6 +57,9 @@ const ORACLE_RATE_SCALE: i128 = 1_000_000;
 /// the test suite (~200 recipients, ~15KB) so it only trips on genuinely unbounded
 /// growth; admins can tighten it via `set_invoice_storage_quota`.
 const DEFAULT_INVOICE_STORAGE_QUOTA: u64 = 65_536;
+/// Default unclaimed-funds sweep timeout in ledgers (~7 days at ~5 s/ledger).
+const DEFAULT_SWEEP_TIMEOUT_LEDGERS: u32 = 120_960;
+
 const DEFAULT_MAX_OPEN_INVOICES: u32 = 100;
 
 /// Issue #238: maximum number of invoice tags accepted by `set_invoice_tags`.
@@ -66,9 +69,9 @@ pub const MAX_INVOICE_TAG_BYTES: u32 = 128;
 /// Issue #238: maximum total serialized byte size of the whole tag payload.
 pub const MAX_INVOICE_TAGS_TOTAL_BYTES: u32 = 1_024;
 
-mod calc;
+pub mod calc;
 mod constants;
-mod error;
+pub mod error;
 mod events;
 mod math;
 mod stats;
@@ -3466,6 +3469,27 @@ impl SplitContract {
             .set(&invoice_rate_limit_max_key(), &max_payments);
     }
 
+    /// Return the effective global per-invoice payment rate-limit configuration
+    /// as `(window_ledgers, max_payments)`.
+    ///
+    /// Returns `(0, 0)` when unconfigured or disabled.
+    pub fn get_rate_limit(env: Env) -> (u32, u32) {
+        let window_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&invoice_rate_limit_window_key())
+            .unwrap_or(0u32);
+        let max_payments: u32 = env
+            .storage()
+            .instance()
+            .get(&invoice_rate_limit_max_key())
+            .unwrap_or(0u32);
+        if window_ledgers == 0 || max_payments == 0 {
+            return (0, 0);
+        }
+        (window_ledgers, max_payments)
+    }
+
     /// Update the creation fee. Requires admin auth.
     pub fn set_creation_fee(env: Env, admin: Address, creation_fee: i128) {
         require_admin_role(&env, &admin, AdminRole::Operator);
@@ -4493,6 +4517,14 @@ impl SplitContract {
         env.storage().instance().set(&sweep_timeout_key(), &ledgers);
     }
 
+    /// Return the effective unclaimed-funds sweep delay in ledgers.
+    pub fn get_sweep_timeout(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&sweep_timeout_key())
+            .unwrap_or(DEFAULT_SWEEP_TIMEOUT_LEDGERS)
+    }
+
     /// Sweep an invoice's stranded failed-payout funds to treasury once SweepTimeoutLedgers
     /// has elapsed since the last failed payout.
     ///
@@ -4504,11 +4536,7 @@ impl SplitContract {
             .persistent()
             .get(&last_failed_ledger_key(invoice_id))
             .expect("no failed payouts recorded for this invoice");
-        let timeout: u32 = env
-            .storage()
-            .instance()
-            .get(&sweep_timeout_key())
-            .unwrap_or(120_960);
+        let timeout: u32 = Self::get_sweep_timeout(env.clone());
         assert!(
             env.ledger().sequence() > last_failed.saturating_add(timeout),
             "sweep timeout has not elapsed"
