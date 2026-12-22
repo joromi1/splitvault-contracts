@@ -58,7 +58,20 @@ Soroban SDK 28 contracts must use `wasm32v1-none` and `stellar contract build`.
 
 ### Run Tests
 
+Soroban SDK 28 enables spec-shaking v2 codegen by default when invoked through
+`stellar contract build`, which can fail or diverge under plain `cargo test`
+host builds. CI disables spec-shaking v2 via
+`SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=0`; pass the same variable
+from a fresh shell to reproduce CI test runs locally:
+
 ```bash
+SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=0 cargo test --locked --workspace
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2 = "0"
 cargo test --locked --workspace
 ```
 
@@ -170,6 +183,45 @@ After creation, read the invoice back with `get_invoice` and assert that
 `amounts[i]` and `recipient_tokens[i]` still correspond to `recipients[i]`
 (e.g. `recipient_token_for(invoice_id, recipient_a) == usdc_token`).
 
+## Factory Deployment to Registry Discovery Handoff
+
+Deploying an invoice contract through the Factory and making it discoverable
+through the Registry are **two separate steps**. Deployment alone does not
+populate the Registry's discovery list.
+
+### Transaction sequence
+
+1. **Deploy via Factory.** Call `deploy_invoice_contract` on the Factory
+   contract. The Factory records the deployed address internally; this is the
+   Factory-side source of truth, readable via `get_deployments`.
+2. **Register via Registry.** After the deployment transaction succeeds, the
+   creator submits a separate registration transaction to the Registry's
+   creator-authorized registration path. Only this step adds the address to the
+   Registry's discovery list.
+
+### Creator identity
+
+Registry registration is creator-authorized: the registration transaction must
+be authorized by the same creator identity that deployed the contract through
+the Factory. A client that deploys under one identity and attempts to register
+under another will be rejected by the Registry.
+
+### Retry state after a successful deployment
+
+If the Factory deployment succeeds but the Registry registration fails or is
+not yet submitted, the deployed address is **not lost**: it remains
+recorded in the Factory and discoverable via `get_deployments`. Registration
+can be retried later without redeploying the contract — the client should read
+the address from `get_deployments` and resubmit the Registry registration
+transaction under the creator identity.
+
+### Testing the handoff
+
+Drive the handoff with a Factory fixture and a Registry client: confirm the
+deployed address appears in Factory (`get_deployments`) first, and appears in
+Registry's discovery list only after the separate creator-authorized
+registration transaction.
+
 ## Testnet Contract Address
 
 ```
@@ -233,3 +285,24 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 
 <!-- handsoff-issue-384 -->
 - #384: Verify factory WASM revocation leaves prior deployment records discoverable
+
+<!-- handsoff-issue-378 -->
+- #378: Verify escrow release rejects a second settlement invocation
+
+<!-- handsoff-issue-381 -->
+- #381: Verify factory deployment with production Split initialization arguments
+
+<!-- handsoff-issue-367 -->
+- #367: Prevent manual renewal from changing the status of a settled invoice
+
+<!-- handsoff-issue-375 -->
+- #375: Cover duplicate payer entries in one escrow refund batch
+
+<!-- handsoff-issue-377 -->
+- #377: Cover simultaneous escrow liabilities in different token contracts
+
+<!-- handsoff-issue-382 -->
+- #382: Look up the deployed factory address from a recorded creator and salt
+
+<!-- handsoff-issue-441 -->
+- #441: Publish a terminal Split auction outcome for indexers
