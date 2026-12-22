@@ -6,7 +6,9 @@
 //! events. Metrics are stored per creator so the frontend can render a
 //! dashboard without scanning the full invoice history.
 
-use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, Symbol};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, Address, Env, Symbol, TryFromVal, Val,
+};
 
 /// Lifecycle counts and raw amount sums for one creator.
 /// Volume fields carry no token denomination and can include multiple assets.
@@ -35,6 +37,32 @@ pub struct AssetAggregate {
     pub refunded_volume: i128,
 }
 
+/// Issue #290: Pre-#113 aggregate layout persisted before `refunded_volume` was added.
+/// Used as a backwards-compatible read fallback so existing creator records decode
+/// with `refunded_volume = 0` and upgrade transparently on subsequent writes.
+#[contracttype]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LegacyCreatorDashboard {
+    pub invoice_count: u64,
+    pub total_volume: i128,
+    pub released_count: u64,
+    pub refunded_count: u64,
+    pub released_volume: i128,
+}
+
+impl From<LegacyCreatorDashboard> for CreatorDashboard {
+    fn from(legacy: LegacyCreatorDashboard) -> Self {
+        Self {
+            invoice_count: legacy.invoice_count,
+            total_volume: legacy.total_volume,
+            released_count: legacy.released_count,
+            refunded_count: legacy.refunded_count,
+            released_volume: legacy.released_volume,
+            refunded_volume: 0,
+        }
+    }
+}
+
 const AGGREGATE_TTL_LEDGERS: u32 = 240_000;
 
 fn refresh_aggregate_ttl(env: &Env, key: &(Symbol, Address)) {
@@ -42,26 +70,6 @@ fn refresh_aggregate_ttl(env: &Env, key: &(Symbol, Address)) {
     env.storage()
         .persistent()
         .extend_ttl(key, target / 2, target);
-}
-
-fn require_admin(env: &Env) {
-    DashboardContract::get_admin(env.clone()).require_auth();
-}
-
-fn is_authorized_split_contract(env: &Env, caller: &Address) -> bool {
-    env.storage()
-        .instance()
-        .get(&authorized_contract_key(caller))
-        .unwrap_or(false)
-}
-
-fn require_authorized_split_contract(env: &Env, caller: &Address) {
-    assert!(
-        is_authorized_split_contract(env, caller),
-        "unauthorized split contract"
-    );
-    // Soroban authenticates the registered Split when it invokes the dashboard directly.
-    caller.require_auth();
 }
 
 fn admin_key() -> Symbol {
@@ -89,6 +97,29 @@ fn asset_aggregate_enabled_key(creator: &Address) -> (Symbol, Address) {
 }
 
 fn is_asset_aggregate_enabled(env: &Env, creator: &Address) -> bool {
+    env.storage()
+        .persistent()
+        .get(&asset_aggregate_enabled_key(creator))
+        .unwrap_or(false)
+}
+
+/// Issue #290: Load a creator's dashboard with explicit backwards compatibility
+/// for pre-#113 [`LegacyCreatorDashboard`] entries lacking `refunded_volume`.
+fn load_creator_dashboard(env: &Env, creator: &Address) -> CreatorDashboard {
+    let key = creator_dashboard_key(creator);
+    let Some(raw) = env.storage().persistent().get::<_, Val>(&key) else {
+        return CreatorDashboard::default();
+    };
+    if let Ok(current) = CreatorDashboard::try_from_val(env, &raw) {
+        return current;
+    }
+    if let Ok(legacy) = LegacyCreatorDashboard::try_from_val(env, &raw) {
+        return legacy.into();
+    }
+    panic!("corrupt creator dashboard record");
+}
+
+fn is_authorized_split_contract(env: &Env, caller: &Address) -> bool {
     env.storage()
         .persistent()
         .get(&asset_aggregate_enabled_key(creator))
@@ -266,8 +297,7 @@ impl DashboardContract {
         assert!(total >= 0, "negative dashboard amount");
 
         let key = creator_dashboard_key(&creator);
-        let mut dashboard: CreatorDashboard =
-            env.storage().persistent().get(&key).unwrap_or_default();
+        let mut dashboard = load_creator_dashboard(&env, &creator);
         dashboard.invoice_count = dashboard
             .invoice_count
             .checked_add(1)
@@ -304,8 +334,7 @@ impl DashboardContract {
         assert!(total >= 0, "negative dashboard amount");
 
         let key = creator_dashboard_key(&creator);
-        let mut dashboard: CreatorDashboard =
-            env.storage().persistent().get(&key).unwrap_or_default();
+        let mut dashboard = load_creator_dashboard(&env, &creator);
         dashboard.released_count = dashboard
             .released_count
             .checked_add(1)
@@ -354,8 +383,7 @@ impl DashboardContract {
         assert!(total >= 0, "negative dashboard amount");
 
         let key = creator_dashboard_key(&creator);
-        let mut dashboard: CreatorDashboard =
-            env.storage().persistent().get(&key).unwrap_or_default();
+        let mut dashboard = load_creator_dashboard(&env, &creator);
         dashboard.refunded_count = dashboard
             .refunded_count
             .checked_add(1)
@@ -390,5 +418,12 @@ impl DashboardContract {
             .persistent()
             .get(&creator_dashboard_key(&creator))
             .unwrap_or_default()
+    }
+
+    /// Read the aggregated dashboard for `creator`, transparently upgrading
+    /// pre-#113 legacy records with `refunded_volume = 0`.
+    pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
+        load_creator_dashboard(&env, &creator)
+    }
     }
 }

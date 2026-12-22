@@ -58,7 +58,20 @@ Soroban SDK 28 contracts must use `wasm32v1-none` and `stellar contract build`.
 
 ### Run Tests
 
+Soroban SDK 28 enables spec-shaking v2 codegen by default when invoked through
+`stellar contract build`, which can fail or diverge under plain `cargo test`
+host builds. CI disables spec-shaking v2 via
+`SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=0`; pass the same variable
+from a fresh shell to reproduce CI test runs locally:
+
 ```bash
+SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=0 cargo test --locked --workspace
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2 = "0"
 cargo test --locked --workspace
 ```
 
