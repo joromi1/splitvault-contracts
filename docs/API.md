@@ -588,6 +588,74 @@ pub fn simulate_release(env: Env, invoice_id: u64) -> SimulateReleaseResult
 
 Estimates the compute cost of releasing an invoice. Returns `{ cpu_instructions: u64, stroops_estimate: i128 }`. Does not mutate state.
 
+### `lock_recipient_share`
+
+```rust
+pub fn lock_recipient_share(
+    env: Env,
+    invoice_id: u64,
+    recipient: Address,
+) -> Result<(), ContractError>
+```
+
+Locks a single recipient's share for `invoice_id`.
+
+- **Authorization:** Admin-only (`require_admin`, requiring the stored primary `admin` signer via `admin.require_auth()`).
+- **Validation:** Verifies `recipient` is listed in `invoice.recipients`, returning `Err(ContractError::RecipientNotFound)` (code `62`) otherwise. Traps with `InvoiceNotFound` if `invoice_id` does not exist.
+- **Behavior during release:** When `release` runs, locked recipients are skipped for token transfer and their computed proportional share is accumulated in persistent `UnreleasedFunds` (`unreleased_funds_key`), while unlocked recipients receive their normal payouts.
+- **Event (administrative transition):** Emits `recipient_share_locked` with topics `("split", "sh_lock", invoice_id)` and data `(recipient, admin)`.
+
+### `unlock_recipient_share`
+
+```rust
+pub fn unlock_recipient_share(
+    env: Env,
+    invoice_id: u64,
+    recipient: Address,
+) -> Result<(), ContractError>
+```
+
+Clears the administrative lock flag on `recipient`'s share for `invoice_id`.
+
+- **Authorization:** Admin-only (`require_admin`). Returns `Err(ContractError::RecipientNotFound)` (code `62`) if `recipient` is not in `invoice.recipients`.
+- **Does not settle funds:** Clearing the lock is purely an administrative state transition; it **does not** transfer any tokens or release accumulated `UnreleasedFunds`. To distribute previously held funds, the operator must also call `release_locked_funds` and then `release`.
+- **Event (administrative transition):** Emits `recipient_share_unlocked` with topics `("split", "sh_unlk", invoice_id)` and data `(recipient, admin)`.
+
+### `release_locked_funds`
+
+```rust
+pub fn release_locked_funds(env: Env, invoice_id: u64) -> Result<(), ContractError>
+```
+
+Stages accumulated `UnreleasedFunds` for distribution after locked recipient shares have been unlocked.
+
+- **Authorization:** Admin-only (`require_admin`).
+- **Separate release step:** Reads the `UnreleasedFunds` accumulator for `invoice_id`. If `<= 0`, returns `Ok(())` as a no-op. Otherwise, resets the accumulator to `0` and adds the accumulated amount back into `invoice.funded`. **This call does not transfer tokens directly and emits no event**; the caller must follow up with `release` (while the invoice is in `Pending` or `PartiallyReleased` status and all release guards are satisfied) to actually transfer funds to the now-unlocked recipients.
+- **Events (administrative transition vs. transfer completion):**
+
+| Step | Entry point | Emits | Meaning |
+|---|---|---|---|
+| Lock share | `lock_recipient_share` | `("split", "sh_lock", invoice_id)` -> `(recipient, admin)` | Administrative lock set |
+| Unlock share | `unlock_recipient_share` | `("split", "sh_unlk", invoice_id)` -> `(recipient, admin)` | Administrative lock cleared (no transfer) |
+| Stage withheld funds | `release_locked_funds` | *(none)* | Moves `UnreleasedFunds` back into `invoice.funded` |
+| Settle transfers | `release` | `("pyt_init", invoice_id, recipient_index)` -> `(recipient, amount)` per paid recipient; `("split", "released", invoice_id)` -> `(recipients, event_seq)` | Actual token transfer completion |
+
+### `claim_fallback`
+
+```rust
+pub fn claim_fallback(env: Env, recipient: Address, invoice_id: u64)
+```
+
+Claims a recipient's held fallback / failed-payout balance for `invoice_id` after normal routing or transfer fails during release.
+
+- **Claimant identity & authorization:** Enforces `recipient.require_auth()`. Only the `recipient` address itself may claim its balance. (Note parameter order: `claim_fallback(recipient, invoice_id)` vs. `get_fallback_balance(invoice_id, recipient)`.)
+- **Balance units:** Transfers `amount` (`i128`) in the invoice's **funding token's** smallest unit (`invoice.funding_token`).
+- **When claimable:** Callable whenever `amount > 0` for `(invoice_id, recipient)` in either unified failed-payout storage (`failed_payout_record_key`, populated when payout routing/transfer fails during release) or legacy fallback escrow storage (`fallback_escrow_key`). Traps with `"no payout balance to claim"` if no positive balance is present.
+- **How to confirm settlement:** `claim_fallback` clears the stored balance (removing `failed_payout_record_key`, removing `recipient` from `failed_payouts_key`, and removing `fallback_escrow_key` if present) before transferring tokens to `recipient`. After settlement:
+  1. `recipient`'s funding-token balance increases by `amount` (and the funding token emits a `transfer` event).
+  2. `get_fallback_balance(invoice_id, recipient)` returns `0` (and `get_failed_payouts(invoice_id)` no longer lists `recipient`).
+  3. Any repeat call to `claim_fallback(recipient, invoice_id)` traps with `"no payout balance to claim"`.
+
 ---
 
 ## Invoice Controls
@@ -1260,6 +1328,16 @@ pub fn get_dashboard_contract(env: Env) -> Option<Address>
 ```
 
 Returns the linked dashboard contract address, if configured.
+
+### `get_fallback_balance`
+
+```rust
+pub fn get_fallback_balance(env: Env, invoice_id: u64, recipient: Address) -> i128
+```
+
+Returns the legacy fallback escrow balance (`fallback_escrow_key`) held for `(invoice_id, recipient)` in the invoice's **funding token's** smallest unit (`0` if none). No authorization is required.
+
+After normal routing fails during release, failed payouts are recorded in unified failed-payout storage (`failed_payouts_key` / `failed_payout_record_key`). [`claim_fallback`](#claim_fallback) checks both storages and settles whichever balance is positive; once claimed, `get_fallback_balance` returns `0` and repeat claims trap.
 
 ### `is_paused`
 
