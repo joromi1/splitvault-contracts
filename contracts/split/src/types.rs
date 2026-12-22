@@ -1950,6 +1950,24 @@ pub struct PaymentRecord {
     pub ledger: u32,
 }
 
+/// Issue #357: Combined view of global cancellation cooldown configuration and a
+/// specific creator's current cooldown expiry state, all expressed in ledger
+/// sequence numbers.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CreatorCooldownStatus {
+    /// Configured global cancellation cooldown duration in ledgers (`0` = disabled).
+    pub cooldown_ledgers: u64,
+    /// Ledger sequence at which this creator's cooldown expires (`0` if never set).
+    pub cooldown_until_ledger: u64,
+    /// Ledger sequence sampled when building this view.
+    pub current_ledger: u64,
+    /// `true` iff `cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger`.
+    pub is_active: bool,
+    /// Remaining ledgers until the creator may create a new invoice (`0` when inactive).
+    pub remaining_ledgers: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::InvoiceStatus;

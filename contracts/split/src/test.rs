@@ -4232,6 +4232,146 @@ fn test_non_delegate_cannot_extend_deadline() {
     c.extend_deadline(&id, &9_999_u64, &stranger);
 }
 
+#[test]
+fn test_invoice_delegation_does_not_cross_invoice_ids() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let delegate = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let id1 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 5_000);
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 5_000);
+
+    // Switch off blanket auth so delegation checks use scoped per-call auth.
+    env.mock_auths(&[]);
+
+    // Creator delegates ONLY invoice 1.
+    c.mock_auths(&[MockAuth {
+        address: &creator,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "delegate_invoice",
+            args: (id1, &delegate).into_val(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .delegate_invoice(&id1, &delegate);
+
+    assert_eq!(c.get_delegate(&id1), Some(delegate.clone()));
+    assert_eq!(c.get_delegate(&id2), None);
+
+    let id2_audit_before = c.get_audit_log(&id2);
+
+    // Delegate succeeds on invoice 1 with scoped auth.
+    c.mock_auths(&[MockAuth {
+        address: &delegate,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "extend_deadline",
+            args: (id1, 9_000_u64, &delegate).into_val(&env),
+            sub_invokes: &[],
+        },
+    }])
+    .extend_deadline(&id1, &9_000_u64, &delegate);
+    assert_eq!(c.get_invoice(&id1).deadline, 9_000);
+
+    // Same delegate must be rejected on invoice 2 from the same creator.
+    let res = c
+        .mock_auths(&[MockAuth {
+            address: &delegate,
+            invoke: &MockAuthInvoke {
+                contract: &contract_id,
+                fn_name: "extend_deadline",
+                args: (id2, 9_000_u64, &delegate).into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_extend_deadline(&id2, &9_000_u64, &delegate);
+    assert!(res.is_err());
+
+    // Invoice 2's deadline and audit trail must remain untouched.
+    assert_eq!(c.get_invoice(&id2).deadline, 5_000);
+    assert_eq!(c.get_audit_log(&id2).len(), id2_audit_before.len());
+}
+
+#[test]
+fn test_creator_cooldown_status_preflight() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_sequence_number(100);
+    env.ledger().set_timestamp(1_000);
+
+    // Unaffected creator: global duration configured, no active cooldown.
+    let initial = c.get_creator_cooldown_status(&creator);
+    assert_eq!(initial.cooldown_ledgers, 17_280);
+    assert_eq!(initial.cooldown_until_ledger, 0);
+    assert_eq!(initial.current_ledger, 100);
+    assert!(!initial.is_active);
+    assert_eq!(initial.remaining_ledgers, 0);
+
+    // Cancel an invoice to trigger cooldown at ledger 100 -> expires at 17_380.
+    let id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 5_000);
+    c.cancel_invoice(&creator, &id);
+
+    let active = c.get_creator_cooldown_status(&creator);
+    assert_eq!(active.cooldown_ledgers, 17_280);
+    assert_eq!(active.cooldown_until_ledger, 17_380);
+    assert_eq!(active.current_ledger, 100);
+    assert!(active.is_active);
+    assert_eq!(active.remaining_ledgers, 17_280);
+
+    // First eligible ledger after expiry (current_ledger == cooldown_until_ledger).
+    env.ledger().set_sequence_number(17_380);
+    let expired = c.get_creator_cooldown_status(&creator);
+    assert_eq!(expired.cooldown_ledgers, 17_280);
+    assert_eq!(expired.cooldown_until_ledger, 17_380);
+    assert_eq!(expired.current_ledger, 17_380);
+    assert!(!expired.is_active);
+    assert_eq!(expired.remaining_ledgers, 0);
+}
+
+#[test]
+fn test_overfunding_policy_default_prefunding_change_and_postfunding_rejection() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &500);
+    env.ledger().set_timestamp(1_000);
+
+    let id = make_invoice(&env, &c, &creator, &recipient, 200, &token_id, 9_999);
+    assert_eq!(c.get_overfunding_policy(&id), OverfundingPolicy::Cap);
+
+    // Pre-funding changes succeed.
+    c.set_overfunding_policy(&creator, &id, &OverfundingPolicy::ReturnSurplus);
+    assert_eq!(
+        c.get_overfunding_policy(&id),
+        OverfundingPolicy::ReturnSurplus
+    );
+
+    // Partial payment makes invoice funded; subsequent policy changes must fail.
+    c.pay(&payer, &id, &50_i128, &0_u64, &false, &false, &None);
+    let res = c.try_set_overfunding_policy(&creator, &id, &OverfundingPolicy::AcceptAll);
+    assert!(res.is_err());
+    assert_eq!(
+        c.get_overfunding_policy(&id),
+        OverfundingPolicy::ReturnSurplus
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Issue #41: swap_tokens field on Invoice
 // ---------------------------------------------------------------------------
@@ -11081,4 +11221,132 @@ fn test_independent_creator_and_admin_pause_reasons() {
     let inv2_clear = c.get_invoice(&id2);
     assert!(!inv2_clear.frozen);
     assert_eq!(inv2_clear.pause_reason, None);
+}
+
+#[test]
+fn test_invoice_memo_get_replace_clear_and_unknown_invoice() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let r1 = Address::generate(&env);
+    let r2 = Address::generate(&env);
+    let stranger = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(r1.clone());
+    recipients.push_back(r2.clone());
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(100_i128);
+    amounts.push_back(100_i128);
+    let id = c.create_invoice(
+        &creator,
+        &recipients,
+        &amounts,
+        &token_id,
+        &9_000_u64,
+        &default_options(&env),
+    );
+
+    // Unknown invoice and non-recipient errors.
+    assert!(c.try_is_recipient_share_locked(&999_999_u64, &r1).is_err());
+    assert_eq!(
+        c.try_is_recipient_share_locked(&id, &stranger),
+        Err(Ok(ContractError::RecipientNotFound))
+    );
+
+    // Initially unlocked for both recipients.
+    assert!(!c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+
+    // Lock r1 only -> r2 remains unaffected.
+    c.lock_recipient_share(&id, &r1);
+    assert!(c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+
+    // Unlock r1 -> both unlocked again.
+    c.unlock_recipient_share(&id, &r1);
+    assert!(!c.is_recipient_share_locked(&id, &r1));
+    assert!(!c.is_recipient_share_locked(&id, &r2));
+}
+
+#[test]
+fn test_pending_creator_nomination_view_and_ownership_scoping() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let nominee1 = Address::generate(&env);
+    let nominee2 = Address::generate(&env);
+    let direct_owner = Address::generate(&env);
+    let nominee3 = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let id1 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+    let id2 = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+
+    // Unknown invoice traps; new invoices have no pending nominee.
+    assert!(c.try_get_pending_creator(&999_999_u64).is_err());
+    assert_eq!(c.get_pending_creator(&id1), None);
+    assert_eq!(c.get_pending_creator(&id2), None);
+
+    // Nominate and replace on id1; id2 stays None.
+    c.nominate_new_creator(&creator, &id1, &nominee1);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee1.clone()));
+    assert_eq!(c.get_pending_creator(&id2), None);
+
+    c.nominate_new_creator(&creator, &id1, &nominee2);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee2.clone()));
+
+    // Issue #347: direct transfer_invoice clears the prior owner's pending nomination.
+    c.transfer_invoice(&id1, &direct_owner);
+    assert_eq!(c.get_invoice(&id1).creator, direct_owner);
+    assert_eq!(c.get_pending_creator(&id1), None);
+    assert!(c.try_accept_creator_role(&nominee2, &id1).is_err());
+
+    // Fresh nomination by the new owner works and clears upon acceptance.
+    c.nominate_new_creator(&direct_owner, &id1, &nominee3);
+    assert_eq!(c.get_pending_creator(&id1), Some(nominee3.clone()));
+
+    c.accept_creator_role(&nominee3, &id1);
+    assert_eq!(c.get_invoice(&id1).creator, nominee3);
+    assert_eq!(c.get_pending_creator(&id1), None);
+}
+
+#[test]
+fn test_get_reminder_tracks_owners_replacement_and_consumption() {
+    let (env, contract_id, token_id) = setup_initialized();
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    env.ledger().set_timestamp(1_000);
+    let id = make_invoice(&env, &c, &creator, &recipient, 100, &token_id, 9_000);
+
+    // Unset reminders return None.
+    assert_eq!(c.get_reminder(&id, &alice), None);
+    assert_eq!(c.get_reminder(&id, &bob), None);
+
+    // Independent owners do not collide.
+    c.set_reminder(&alice, &id, &2_000_u64);
+    c.set_reminder(&bob, &id, &3_000_u64);
+    assert_eq!(c.get_reminder(&id, &alice), Some(2_000));
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+
+    // Replacement updates only the owner's timestamp.
+    c.set_reminder(&alice, &id, &2_500_u64);
+    assert_eq!(c.get_reminder(&id, &alice), Some(2_500));
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+
+    // Triggering consumes Alice's reminder without affecting Bob's.
+    env.ledger().set_timestamp(2_500);
+    c.trigger_reminder(&id, &alice);
+    assert_eq!(c.get_reminder(&id, &alice), None);
+    assert_eq!(c.get_reminder(&id, &bob), Some(3_000));
+}
 }

@@ -986,4 +986,108 @@ mod test {
         // Post-initialization behavior: returns Some(factory_admin).
         assert_eq!(factory_client.get_admin(), Some(factory_admin));
     }
+
+    // -----------------------------------------------------------------------
+    // Issue #288: Scoped-signature authorization tests for allowlist mutations
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_allowlist_authorization_with_scoped_signatures() {
+        use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+        use soroban_sdk::IntoVal;
+
+        let env = Env::default();
+        let factory_id = env.register(SplitFactory, ());
+        let factory_client = SplitFactoryClient::new(&env, &factory_id);
+
+        let factory_admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[0xAB; 32]);
+
+        factory_client.initialize(&factory_admin);
+
+        // Missing auth must fail and leave approval flag false.
+        assert!(factory_client
+            .try_approve_wasm_hash(&factory_admin, &hash)
+            .is_err());
+        assert!(!factory_client.is_wasm_hash_approved(&hash));
+
+        // Unrelated signer signing for itself or for admin must fail without mutating state.
+        assert!(factory_client
+            .mock_auths(&[MockAuth {
+                address: &stranger,
+                invoke: &MockAuthInvoke {
+                    contract: &factory_id,
+                    fn_name: "approve_wasm_hash",
+                    args: (&stranger, &hash).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_approve_wasm_hash(&stranger, &hash)
+            .is_err());
+        assert!(!factory_client.is_wasm_hash_approved(&hash));
+
+        assert!(factory_client
+            .mock_auths(&[MockAuth {
+                address: &stranger,
+                invoke: &MockAuthInvoke {
+                    contract: &factory_id,
+                    fn_name: "approve_wasm_hash",
+                    args: (&factory_admin, &hash).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_approve_wasm_hash(&factory_admin, &hash)
+            .is_err());
+        assert!(!factory_client.is_wasm_hash_approved(&hash));
+
+        // Scoped admin auth approves the hash.
+        factory_client
+            .mock_auths(&[MockAuth {
+                address: &factory_admin,
+                invoke: &MockAuthInvoke {
+                    contract: &factory_id,
+                    fn_name: "approve_wasm_hash",
+                    args: (&factory_admin, &hash).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .approve_wasm_hash(&factory_admin, &hash);
+        assert!(factory_client.is_wasm_hash_approved(&hash));
+
+        // Missing auth on revoke fails and preserves approval.
+        assert!(factory_client
+            .try_revoke_wasm_hash(&factory_admin, &hash)
+            .is_err());
+        assert!(factory_client.is_wasm_hash_approved(&hash));
+
+        // Unrelated signer on revoke fails and preserves approval.
+        assert!(factory_client
+            .mock_auths(&[MockAuth {
+                address: &stranger,
+                invoke: &MockAuthInvoke {
+                    contract: &factory_id,
+                    fn_name: "revoke_wasm_hash",
+                    args: (&stranger, &hash).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_revoke_wasm_hash(&stranger, &hash)
+            .is_err());
+        assert!(factory_client.is_wasm_hash_approved(&hash));
+
+        // Scoped admin auth revokes the hash.
+        factory_client
+            .mock_auths(&[MockAuth {
+                address: &factory_admin,
+                invoke: &MockAuthInvoke {
+                    contract: &factory_id,
+                    fn_name: "revoke_wasm_hash",
+                    args: (&factory_admin, &hash).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .revoke_wasm_hash(&factory_admin, &hash);
+        assert!(!factory_client.is_wasm_hash_approved(&hash));
+    }
 }
