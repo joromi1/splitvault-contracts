@@ -1175,6 +1175,64 @@ Returns the linked dashboard contract address, if configured.
 
 See [Pause & Circuit Breaker](#pause--circuit-breaker).
 
+### `extend_deadline`
+
+```rust
+pub fn extend_deadline(env: Env, invoice_id: u64, new_deadline: u64, caller: Address)
+```
+
+Extends the deadline of a `Pending`, non-disputed invoice while the contract is unpaused.
+
+- **Timestamp units:** `new_deadline` is in **Unix epoch seconds** (`u64`, compared against `env.ledger().timestamp()` and must be strictly greater than `invoice.deadline`).
+- **State guards:** requires the contract not to be paused, `invoice.status == InvoiceStatus::Pending`, `!invoice.disputed`, and `new_deadline > invoice.deadline`.
+- **Caller & cosigning requirements:**
+  - `caller.require_auth()` is always enforced.
+  - **When `invoice.creator_cosigner` is `Some(cosigner)`:** both `invoice.creator.require_auth()` and `cosigner.require_auth()` are required; neither co-creators nor delegates bypass cosigning.
+  - **When `invoice.creator_cosigner` is `None`:** `caller` must be the invoice `creator`, one of its `co_creators`, or the invoice-scoped delegate assigned via `delegate_invoice(invoice_id, delegate)`.
+- **Audit & events:** appends an `extend` audit entry for `caller` and emits the `deadline_extended` event.
+
+### `delegate_invoice` / `revoke_delegate` / `get_delegate`
+
+```rust
+pub fn delegate_invoice(env: Env, invoice_id: u64, delegate: Address)
+pub fn revoke_delegate(env: Env, invoice_id: u64)
+pub fn get_delegate(env: Env, invoice_id: u64) -> Option<Address>
+```
+
+Assigns, revokes, or inspects an invoice-scoped delegate authorized to call management entry points such as `extend_deadline` when no `creator_cosigner` is configured. Delegation is strictly scoped to `invoice_id` and does not grant authority over other invoices owned by the same creator.
+
+### `set_overfunding_policy` / `get_overfunding_policy`
+
+```rust
+pub fn set_overfunding_policy(env: Env, creator: Address, invoice_id: u64, policy: OverfundingPolicy)
+pub fn get_overfunding_policy(env: Env, invoice_id: u64) -> OverfundingPolicy
+```
+
+Configures or inspects how payments exceeding the remaining invoice target are handled:
+
+| Variant | Behavior on excess payment |
+|---|---|
+| `OverfundingPolicy::Cap` *(default)* | Preserves legacy behavior by delegating to the invoice's `OverflowBehavior` setting. |
+| `OverfundingPolicy::AcceptAll` | Accepts the full payment; `funded` may exceed the total and the surplus is distributed pro-rata to recipients at release time. |
+| `OverfundingPolicy::ReturnSurplus` | Credits only the remaining amount needed to reach the invoice total and immediately refunds the excess back to the payer. |
+
+- **When editable:** only callable by `invoice.creator` (with `creator.require_auth()`) while the contract is unpaused, `invoice.status == InvoiceStatus::Pending`, and `invoice.funded == 0`. Once any payment has been credited, changes are rejected.
+- **Pre-payment inspection:** call `get_overfunding_policy(invoice_id)` before constructing a payment transaction to determine whether excess amounts will be rejected, retained for pro-rata distribution, or returned immediately.
+
+### `get_cancellation_cooldown` / `get_creator_cooldown` / `get_creator_cooldown_status`
+
+```rust
+pub fn get_cancellation_cooldown(env: Env) -> u64
+pub fn get_creator_cooldown(env: Env, creator: Address) -> u64
+pub fn get_creator_cooldown_status(env: Env, creator: Address) -> CreatorCooldownStatus
+```
+
+Inspects cancellation cooldown rules and per-creator state in **ledger sequence units** (`u64`):
+
+- `get_cancellation_cooldown()` returns the globally configured duration applied after a creator cancels an invoice (`0` means cooldowns are disabled).
+- `get_creator_cooldown(creator)` returns the ledger sequence at which `creator`'s cooldown expires (`0` if never triggered).
+- `get_creator_cooldown_status(creator)` combines both values with `env.ledger().sequence()` into a `CreatorCooldownStatus { cooldown_ledgers, cooldown_until_ledger, current_ledger, is_active, remaining_ledgers }` preflight struct so clients can cleanly distinguish a non-zero global duration (`cooldown_ledgers > 0`) from an actually active creator block (`is_active == true`, i.e. `cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger`). Once `current_ledger >= cooldown_until_ledger`, `is_active` is `false` and `remaining_ledgers` is `0`.
+
 ---
 
 *This document reflects the contract as of Wave 6 (commit `7942de8`). Update this file when new entry points are added.*
