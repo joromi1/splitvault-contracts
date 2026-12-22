@@ -111,9 +111,11 @@ const MAX_PARENT_DEPTH: u32 = 10;
 use types::{
     AdminAction, AdminRole, AdminSet, AuditEntry, Bid, CircuitBreakerStatus, CloneOverrides,
     CompactInvoice, CompactMigrateResult, CompletionProof, ComputeEstimate, ConfidentialPayment,
-    ContributionResult, CreateInvoiceParams, CreatorStats, DelayedPayout, DelegationAllowance,
+    ContributionResult, CreateInvoiceParams, CreatorCooldownStatus, CreatorStats, DelayedPayout,
+    DelegationAllowance,
     DisputeOutcome, DisputeRecord, DisputeStatus, FeeBracket, FeeSplit, FeeTier, InstalmentPlan,
-    Invoice, InvoiceCore, InvoiceExt, InvoiceExt2, InvoiceExt3, InvoiceHot, InvoiceOptions,
+    InstalmentTranche, Invoice, InvoiceCore, InvoiceExt, InvoiceExt2, InvoiceExt3, InvoiceHot,
+    InvoiceOptions,
     InvoiceOptions2, InvoicePayment, InvoiceStats, InvoiceStatus, InvoiceTemplate,
     InvoiceTemplateRecord, LegacyInvoice, OverflowBehavior, OverfundingPolicy, Payment,
     PaymentCertificate, PaymentCommitment, PaymentProof, PaymentRecord, PendingAdminAction,
@@ -1977,6 +1979,7 @@ fn load_invoice(env: &Env, id: u64) -> Invoice {
             arbiter: None,
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             auction_on_expiry: false,
             auction_end: 0,
             bids: Vec::new(env),
@@ -3374,9 +3377,16 @@ impl SplitContract {
     }
 
     /// Set the global payer aggregate limit and window. Requires admin auth.
+    ///
+    /// Issue #336: A positive limit requires a positive `window_secs` so the cap
+    /// has a usable accumulation interval. Pass `limit == 0` to disable the cap.
     pub fn set_global_payer_limit(env: Env, admin: Address, limit: i128, window_secs: u64) {
         require_admin_role(&env, &admin, AdminRole::Operator);
         assert!(limit >= 0, "limit must be non-negative");
+        assert!(
+            window_secs > 0 || limit == 0,
+            "window_secs must be positive when limit > 0"
+        );
         env.storage()
             .persistent()
             .set(&global_payer_limit_key(), &limit);
@@ -3567,6 +3577,32 @@ impl SplitContract {
             .unwrap_or(0u64)
     }
 
+    /// Issue #357: Inspect the global cancellation cooldown configuration together
+    /// with a creator's active cooldown expiry and remaining ledgers.
+    ///
+    /// All fields use ledger sequence units. `cooldown_ledgers` is the configured
+    /// duration applied on future cancellations (`0` = disabled), whereas
+    /// `is_active` and `remaining_ledgers` reflect whether `creator` is currently
+    /// blocked at `env.ledger().sequence()`.
+    pub fn get_creator_cooldown_status(env: Env, creator: Address) -> CreatorCooldownStatus {
+        let cooldown_ledgers = Self::get_cancellation_cooldown(env.clone());
+        let cooldown_until_ledger = Self::get_creator_cooldown(env.clone(), creator);
+        let current_ledger = env.ledger().sequence() as u64;
+        let is_active = cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger;
+        let remaining_ledgers = if is_active {
+            cooldown_until_ledger.saturating_sub(current_ledger)
+        } else {
+            0
+        };
+        CreatorCooldownStatus {
+            cooldown_ledgers,
+            cooldown_until_ledger,
+            current_ledger,
+            is_active,
+            remaining_ledgers,
+        }
+    }
+
     pub fn set_commitment_expiry(env: Env, admin: Address, ledgers: u32) {
         require_admin_role(&env, &admin, AdminRole::Operator);
         assert!(ledgers > 0, "commitment expiry must be positive");
@@ -3624,13 +3660,30 @@ impl SplitContract {
     // -----------------------------------------------------------------------
 
     /// Propose a new admin. Requires current admin auth.
+    ///
+    /// Issue #337: Event attribution uses the authenticated stored administrator
+    /// returned by `require_admin(&env)` rather than the unvalidated external argument.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
-        require_admin(&env);
+        let auth_admin = require_admin(&env);
         let _ = admin;
         env.storage()
             .instance()
             .set(&pending_admin_key(), &new_admin);
-        events::admin_transfer_proposed(&env, &admin, &new_admin);
+        events::admin_transfer_proposed(&env, &auth_admin, &new_admin);
+    }
+
+    /// Issue #338: Cancel a pending primary-admin handover proposal.
+    /// Requires authentication from the active administrator, removes the pending
+    /// proposal, and emits `admin_transfer_cancelled`.
+    pub fn cancel_admin_transfer(env: Env) {
+        let auth_admin = require_admin(&env);
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&pending_admin_key())
+            .expect("no pending admin");
+        env.storage().instance().remove(&pending_admin_key());
+        events::admin_transfer_cancelled(&env, &auth_admin, &pending);
     }
 
     /// Accept the admin role. Requires the proposed admin to authenticate.
@@ -4755,6 +4808,7 @@ impl SplitContract {
                         arbiter: None,
                         disputed: false,
                         admin_frozen: false,
+                        admin_pause_reason: None,
                         auction_on_expiry: false,
                         auction_end: 0,
                         bids: Vec::new(&env),
@@ -5086,6 +5140,12 @@ impl SplitContract {
         plan: InstalmentPlan,
     ) {
         payer.require_auth();
+        // Issue #341: validate that the target invoice exists and is still Pending
+        // before writing any instalment plan state.
+        let invoice = load_invoice(&env, invoice_id);
+        if invoice.status != InvoiceStatus::Pending {
+            panic_with_error!(&env, ContractError::InvalidStatus);
+        }
         assert!(!plan.tranches.is_empty(), "tranches must not be empty");
         // Issue #271: paid_index must be 0 at registration time. Persisting a
         // caller-supplied non-zero index would let a payer skip earlier tranches
@@ -5114,6 +5174,26 @@ impl SplitContract {
             (plan.paid_index, plan.tranches.len())
         } else {
             (0, 0)
+        }
+    }
+
+    /// Issue #340: Return the next unpaid instalment tranche (`amount` and unlock
+    /// `ledger`) for `(invoice_id, payer)`, or `None` when no plan is registered
+    /// or all scheduled tranches have already been paid.
+    pub fn get_next_instalment(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Option<InstalmentTranche> {
+        let key = plan_key(invoice_id, &payer);
+        let plan = env
+            .storage()
+            .persistent()
+            .get::<_, InstalmentPlan>(&key)?;
+        if plan.paid_index < plan.tranches.len() {
+            plan.tranches.get(plan.paid_index)
+        } else {
+            None
         }
     }
 
@@ -5247,13 +5327,17 @@ impl SplitContract {
         let _ = admin;
 
         assert!(tiers.len() <= 5, "Maximum 5 rebate tiers allowed");
-        for i in 1..tiers.len() {
-            let prev = tiers.get(i - 1).unwrap();
-            let curr = tiers.get(i).unwrap();
-            assert!(
-                prev.min_volume < curr.min_volume,
-                "rebate tiers must be sorted"
-            );
+        for i in 0..tiers.len() {
+            let tier = tiers.get(i).unwrap();
+            assert_valid_bps(tier.rebate_bps)
+                .unwrap_or_else(|e| panic_with_error!(&env, e));
+            if i > 0 {
+                let prev = tiers.get(i - 1).unwrap();
+                assert!(
+                    prev.min_volume < tier.min_volume,
+                    "rebate tiers must be sorted"
+                );
+            }
         }
 
         env.storage().instance().set(&rebate_tiers_key(), &tiers);
@@ -5265,6 +5349,15 @@ impl SplitContract {
             .instance()
             .get(&rebate_tiers_key())
             .unwrap_or(Vec::new(&env))
+    }
+
+    /// Issue #343: Return a creator's currently accrued rebate balance in the
+    /// contract's configured USDC token (`0` if none accrued or after withdrawal).
+    pub fn get_rebate_balance(env: Env, creator: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&rebate_balance_key(&creator))
+            .unwrap_or(0i128)
     }
 
     /// Withdraw any accrued rebate balance for a creator.
@@ -6125,6 +6218,18 @@ impl SplitContract {
                 recipient_max_payouts.len() == recipients.len(),
                 "recipient_max_payouts length must match recipients"
             );
+            // Issue #339: validate every configured payout cap before charging
+            // creation fees or saving the invoice.
+            // - `None`: no payout cap for that recipient (uncapped).
+            // - `Some(0)`: explicit zero cap (recipient receives 0).
+            // - `Some(cap)` with `cap < 0`: invalid domain -> InvalidAmount.
+            for cap in recipient_max_payouts.iter() {
+                if let Some(limit) = cap {
+                    if limit < 0 {
+                        env.panic_with_error(ContractError::InvalidAmount);
+                    }
+                }
+            }
         }
 
         // Issue: validate split_rules — must have one rule per recipient, rules must sum to 100%.
@@ -6483,6 +6588,7 @@ impl SplitContract {
             allowed_callers: None,
             refunded_addresses: Vec::new(env),
             admin_frozen: false,
+            admin_pause_reason: None,
             min_funding_amount: 0,
             target_usd_cents,
             oracle,
@@ -7104,6 +7210,7 @@ impl SplitContract {
             arbiter: source.arbiter.clone(),
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             scheduled_release_at: source.scheduled_release_at,
             priorities: source.priorities.clone(),
             target_usd_cents: source.target_usd_cents,
@@ -9299,6 +9406,27 @@ impl SplitContract {
         Ok(())
     }
 
+    /// Issue #345: Query whether a recipient's share is currently locked on `invoice_id`.
+    ///
+    /// Traps with `InvoiceNotFound` for unknown invoices and returns
+    /// `Err(ContractError::RecipientNotFound)` when `recipient` is not on the invoice.
+    pub fn is_recipient_share_locked(
+        env: Env,
+        invoice_id: u64,
+        recipient: Address,
+    ) -> Result<bool, ContractError> {
+        let invoice = load_invoice(&env, invoice_id);
+        let found = invoice.recipients.iter().any(|r| r == recipient);
+        if !found {
+            return Err(ContractError::RecipientNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&recipient_lock_key(invoice_id, &recipient))
+            .unwrap_or(false))
+    }
+
     /// Release accumulated unreleased funds for an invoice after locked shares are
     /// unlocked. Transfers the total accumulated amount to the invoice's token
     /// contract for proportional distribution among now-unlocked recipients.
@@ -9951,15 +10079,15 @@ impl SplitContract {
         assert!(!invoice.admin_frozen, "invoice already frozen by admin");
 
         invoice.admin_frozen = true;
-        invoice.pause_reason = Some(reason.clone());
+        invoice.admin_pause_reason = Some(reason.clone());
         save_invoice(&env, invoice_id, &invoice);
 
         append_audit_entry(&env, invoice_id, symbol_short!("adm_frz"), &admin_addr);
         events::invoice_admin_frozen(&env, invoice_id, &admin_addr, &reason);
     }
 
-    /// Admin unfreeze an invoice (clears admin_frozen).
-    /// Requires admin auth.
+    /// Admin unfreeze an invoice (clears admin_frozen and admin_pause_reason independently
+    /// of any active creator pause). Requires admin auth.
     pub fn admin_unfreeze(env: Env, admin: Address, invoice_id: u64) {
         let admin_addr = require_admin(&env);
         let _ = admin;
@@ -9968,9 +10096,7 @@ impl SplitContract {
         assert!(invoice.admin_frozen, "invoice is not frozen by admin");
 
         invoice.admin_frozen = false;
-        if !invoice.frozen {
-            invoice.pause_reason = None;
-        }
+        invoice.admin_pause_reason = None;
         save_invoice(&env, invoice_id, &invoice);
 
         append_audit_entry(&env, invoice_id, symbol_short!("adm_unf"), &admin_addr);
@@ -10025,6 +10151,14 @@ impl SplitContract {
             .persistent()
             .remove(&reminder_key(invoice_id, &who));
         append_audit_entry(&env, invoice_id, symbol_short!("trig_rmd"), &who);
+    }
+
+    /// Issue #350: Return the scheduled reminder timestamp for `(invoice_id, who)`,
+    /// or `None` if no reminder is currently scheduled (unset or already triggered).
+    pub fn get_reminder(env: Env, invoice_id: u64, who: Address) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&reminder_key(invoice_id, &who))
     }
 
     /// Create a treasury group linking multiple invoice IDs to a single treasury address.
@@ -10144,6 +10278,32 @@ impl SplitContract {
         env.storage()
             .persistent()
             .set(&required_memo_hash_key(invoice_id), &memo_hash);
+    }
+
+    /// Issue #348: Return the currently required payment memo hash for `invoice_id`,
+    /// or `None` when no memo requirement is configured. Traps with `InvoiceNotFound`
+    /// for unknown invoice IDs, matching the invoice read API convention.
+    pub fn get_invoice_memo(env: Env, invoice_id: u64) -> Option<BytesN<32>> {
+        let _ = load_invoice(&env, invoice_id);
+        env.storage()
+            .persistent()
+            .get(&required_memo_hash_key(invoice_id))
+    }
+
+    /// Issue #349: Remove the required payment memo hash from a `Pending` invoice.
+    /// Requires creator authorization and follows the same state guards as `set_invoice_memo`.
+    pub fn clear_invoice_memo(env: Env, creator: Address, invoice_id: u64) {
+        require_not_paused(&env);
+        creator.require_auth();
+        let invoice = load_invoice(&env, invoice_id);
+        assert!(invoice.creator == creator, "only creator can clear memo");
+        assert!(
+            invoice.status == InvoiceStatus::Pending,
+            "invoice is not pending"
+        );
+        env.storage()
+            .persistent()
+            .remove(&required_memo_hash_key(invoice_id));
     }
 
     /// Issue #451: Pay an invoice with memo validation.
@@ -12493,6 +12653,7 @@ impl SplitContract {
             arbiter: old_invoice.arbiter.clone(),
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             auction_on_expiry: false,
             auction_end: 0,
             bids: Vec::new(&env),
@@ -13002,6 +13163,11 @@ impl SplitContract {
         invoice.creator.require_auth();
         invoice.creator = new_creator;
         save_invoice(&env, invoice_id, &invoice);
+        // Issue #347: clear any pending creator nomination created by the prior owner
+        // so handover nominations stay scoped to the active ownership period.
+        env.storage()
+            .persistent()
+            .remove(&pending_creator_key(invoice_id));
     }
 
     /// Extend the deadline for an invoice. Callable by the creator or an assigned delegate.
@@ -16516,6 +16682,16 @@ impl SplitContract {
             .persistent()
             .remove(&pending_creator_key(invoice_id));
         events::creator_migrated(&env, invoice_id, &successor);
+    }
+
+    /// Issue #346: Return the currently nominated successor creator for `invoice_id`,
+    /// or `None` if no nomination is pending (including after acceptance or ownership transfer).
+    /// Traps with `InvoiceNotFound` for unknown invoice IDs.
+    pub fn get_pending_creator(env: Env, invoice_id: u64) -> Option<Address> {
+        let _ = load_invoice(&env, invoice_id);
+        env.storage()
+            .persistent()
+            .get(&pending_creator_key(invoice_id))
     }
 
     // -----------------------------------------------------------------------

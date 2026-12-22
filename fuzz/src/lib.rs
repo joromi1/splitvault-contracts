@@ -169,4 +169,52 @@ mod create_invoice_vector_tests {
         let ok = c.try_create_invoice(&creator, &recs, &amts, &token_id, &deadline, &opts);
         assert!(matches!(ok, Ok(Ok(_))));
     }
+
+    #[test]
+    fn pay_rejects_invalid_amount_and_preserves_accounting() {
+        let env = Env::default();
+        let (contract_id, token_id) = setup(&env);
+        let c = client(&env, &contract_id);
+        let tk = TokenClient::new(&env, &token_id);
+
+        let creator = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let payer = Address::generate(&env);
+        fund(&env, &token_id, &payer);
+
+        let mut recipients = Vec::new(&env);
+        recipients.push_back(recipient);
+        let mut amounts = Vec::new(&env);
+        amounts.push_back(1_000_i128);
+        let deadline = offset_timestamp(env.ledger().timestamp(), 1_000);
+        let id = c.create_invoice(
+            &creator,
+            &recipients,
+            &amounts,
+            &token_id,
+            &deadline,
+            &default_options(&env),
+        );
+
+        let funded_b = c.get_invoice(&id).funded;
+        let dep_b = c.get_deposit(&id, &payer);
+        let payer_b = tk.balance(&payer);
+        let contract_b = tk.balance(&contract_id);
+
+        // Deterministic invalid amount (0) must fail and leave accounting untouched.
+        let bad = c.try_pay(&payer, &id, &0_i128, &0_u64, &false, &false, &None);
+        assert!(!matches!(bad, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, funded_b);
+        assert_eq!(c.get_deposit(&id, &payer), dep_b);
+        assert_eq!(tk.balance(&payer), payer_b);
+        assert_eq!(tk.balance(&contract_id), contract_b);
+
+        // Valid payment reaches acceptance and updates accounting.
+        let ok = c.try_pay(&payer, &id, &400_i128, &0_u64, &false, &false, &None);
+        assert!(matches!(ok, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, 400);
+        assert_eq!(c.get_deposit(&id, &payer), 400);
+    }
+}
+    }
 }
