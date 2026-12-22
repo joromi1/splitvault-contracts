@@ -13,6 +13,9 @@ struct Input {
     /// Reduced mod (MAX_RECIPIENTS + 1); 0 deliberately exercises the
     /// "must have at least one recipient" rejection path.
     recipient_count: u8,
+    /// Issue #285: independent length for `amounts` so vector length mismatches
+    /// are fuzzed separately from duplicate-recipient cases.
+    amount_count: u8,
     amounts: [i64; MAX_RECIPIENTS],
     /// Signed offset from "now" — negative values exercise the
     /// "deadline must be in the future" rejection path.
@@ -33,17 +36,20 @@ fuzz_target!(|input: Input| {
     let c = client(&env, &contract_id);
 
     let creator = Address::generate(&env);
-    let n = (input.recipient_count as usize) % (MAX_RECIPIENTS + 1);
+    let n_recipients = (input.recipient_count as usize) % (MAX_RECIPIENTS + 1);
+    let n_amounts = (input.amount_count as usize) % (MAX_RECIPIENTS + 1);
 
     let mut recipients = Vec::new(&env);
     let mut amounts = Vec::new(&env);
     let shared_recipient = Address::generate(&env);
-    for i in 0..n {
+    for _ in 0..n_recipients {
         if input.force_duplicate_recipients {
             recipients.push_back(shared_recipient.clone());
         } else {
             recipients.push_back(Address::generate(&env));
         }
+    }
+    for i in 0..n_amounts {
         amounts.push_back(input.amounts[i] as i128);
     }
 
@@ -53,10 +59,13 @@ fuzz_target!(|input: Input| {
     let mut options = default_options(&env);
     options.bonus_pool = input.bonus_pool as i128;
     options.bonus_max_payers = input.bonus_max_payers;
-    options.min_funding_bps = Some((input.min_funding_bps % 10_001) as u32);
-    options.penalty_bps = Some((input.penalty_bps % 10_001) as u32);
-    options.insurance_premium_bps = Some((input.insurance_premium_bps % 10_001) as u32);
-    options.tax_bps = Some((input.tax_bps % 10_001) as u32);
+    // Issue #284: pass raw basis-point values without modulo reduction so both
+    // valid boundary values (9_999, 10_000) and out-of-range values (>= 10_001)
+    // reach contract validation directly.
+    options.min_funding_bps = Some(input.min_funding_bps as u32);
+    options.penalty_bps = Some(input.penalty_bps as u32);
+    options.insurance_premium_bps = Some(input.insurance_premium_bps as u32);
+    options.tax_bps = Some(input.tax_bps as u32);
     if input.tax_authority_set {
         options.tax_authority = Some(Address::generate(&env));
     }
