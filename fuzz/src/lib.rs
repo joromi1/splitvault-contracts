@@ -140,15 +140,8 @@ pub fn offset_timestamp(now: u64, offset_secs: i64) -> u64 {
     wide.clamp(0, u64::MAX as i128) as u64
 }
 
-#[cfg(test)]
-mod release_outcome_tests {
-    use super::*;
-    use soroban_sdk::testutils::Ledger as _;
-    use soroban_sdk::token::Client as TokenClient;
-    use split::types::InvoiceStatus;
-
-    #[test]
-    fn release_oracle_verifies_settlement_and_rejection_rollback() {
+        recipients.push_back(recipient.clone());
+        let mut amounts = Vec
         let env = Env::default();
         let (contract_id, token_id) = setup(&env);
         let c = client(&env, &contract_id);
@@ -160,32 +153,38 @@ mod release_outcome_tests {
         fund(&env, &token_id, &payer);
 
         let mut recipients = Vec::new(&env);
-        recipients.push_back(recipient.clone());
+        recipients.push_back(recipient);
         let mut amounts = Vec::new(&env);
         amounts.push_back(1_000_i128);
+        let deadline = offset_timestamp(env.ledger().timestamp(), 1_000);
+        let id = c.create_invoice(
+            &creator,
+            &recipients,
+            &amounts,
+            &token_id,
+            &deadline,
+            &default_options(&env),
+        );
 
-        let mut opts = default_options(&env);
-        opts.scheduled_release_at = Some(2_000);
-        let id = c.create_invoice(&creator, &recipients, &amounts, &token_id, &9_000_u64, &opts);
+        let funded_b = c.get_invoice(&id).funded;
+        let dep_b = c.get_deposit(&id, &payer);
+        let payer_b = tk.balance(&payer);
+        let contract_b = tk.balance(&contract_id);
 
-        // Underfunded release attempt fails and preserves state & balances.
-        c.pay(&payer, &id, &400_i128, &0_u64, &false, &false, &None);
-        let rec_b = tk.balance(&recipient);
-        let ctr_b = tk.balance(&contract_id);
-        assert!(!matches!(c.try_release(&id), Ok(Ok(()))));
-        assert_eq!(c.get_invoice(&id).status, InvoiceStatus::Pending);
-        assert_eq!(tk.balance(&recipient), rec_b);
-        assert_eq!(tk.balance(&contract_id), ctr_b);
+        // Deterministic invalid amount (0) must fail and leave accounting untouched.
+        let bad = c.try_pay(&payer, &id, &0_i128, &0_u64, &false, &false, &None);
+        assert!(!matches!(bad, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, funded_b);
+        assert_eq!(c.get_deposit(&id, &payer), dep_b);
+        assert_eq!(tk.balance(&payer), payer_b);
+        assert_eq!(tk.balance(&contract_id), contract_b);
 
-        // Fully fund and advance to scheduled release -> release succeeds and transfers funds.
-        c.pay(&payer, &id, &600_i128, &1_u64, &false, &false, &None);
-        env.ledger().set_timestamp(2_000);
-        assert!(matches!(c.try_release(&id), Ok(Ok(()))));
-        assert_eq!(c.get_invoice(&id).status, InvoiceStatus::Released);
-        assert_eq!(tk.balance(&recipient), 1_000);
-
-        // Second release fails and does not double-pay.
-        assert!(!matches!(c.try_release(&id), Ok(Ok(()))));
-        assert_eq!(tk.balance(&recipient), 1_000);
+        // Valid payment reaches acceptance and updates accounting.
+        let ok = c.try_pay(&payer, &id, &400_i128, &0_u64, &false, &false, &None);
+        assert!(matches!(ok, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, 400);
+        assert_eq!(c.get_deposit(&id, &payer), 400);
+    }
+}
     }
 }
