@@ -84,6 +84,9 @@ jobs:
       - name: Check locked fuzz dependencies
         run: cargo check --locked --manifest-path fuzz/Cargo.toml
 
+      - name: Verify fuzz seed reachability checkpoints
+        run: cargo test --locked --manifest-path fuzz/Cargo.toml --lib
+
           for doc in "${docs[@]}"; do
             dir=$(dirname "$doc")
             # Extract link targets from inline Markdown links: [text](target)
