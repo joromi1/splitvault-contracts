@@ -79,10 +79,49 @@ fuzz_target!(|input: Input| {
         _ => return,
     };
 
+    // Issue #398: exercise the actual creator fee-waiver branch. When the
+    // fuzzed `waive_creator` flag is set, configure the real waiver state on
+    // the client so fee treatment differs from the non-waived run on otherwise
+    // identical invoices (tax settings remain fixed above).
+    if input.waive_creator {
+        let _ = c.try_set_fee_waiver(&admin, &creator, &true);
+    }
+
     let payer = Address::generate(&env);
     fund(&env, &token_id, &payer);
     let total: i128 = amounts.iter().sum();
-    let _ = c.try_pay(&payer, &invoice_id, &total, &0u64, &false, &false, &None);
 
-    let _ = c.try_release(&invoice_id);
+    // Issue #397: the valid-input branch must settle. A nominally valid fee
+    // input that stops before payout is a harness failure, not a silent skip.
+    let pay_res = c.try_pay(&payer, &invoice_id, &total, &0u64, &false, &false, &None);
+    assert!(
+        matches!(pay_res, Ok(Ok(_))),
+        "valid fee input failed to pay: {:?}",
+        pay_res
+    );
+
+    let release_res = c.try_release(&invoice_id);
+    assert!(
+        matches!(release_res, Ok(Ok(_))),
+        "valid fee input failed to release: {:?}",
+        release_res
+    );
+
+    // Issue #397: assert recipient, treasury, tax and escrow totals conserve
+    // the paid amount after settlement.
+    let token = soroban_sdk::token::Client::new(&env, &token_id);
+    let mut recipient_total: i128 = 0;
+    for i in 0..n {
+        recipient_total += token.balance(&recipients.get(i).unwrap());
+    }
+    let treasury_total = token.balance(&treasury);
+    let tax_total = token.balance(&admin);
+    let escrow_total = token.balance(&contract_id);
+
+    assert_eq!(
+        recipient_total + treasury_total + tax_total + escrow_total,
+        total,
+        "fee settlement did not conserve token balances"
+    );
+    assert_eq!(escrow_total, 0, "escrow should be empty after release");
 });

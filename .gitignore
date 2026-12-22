@@ -36,7 +36,15 @@ desktop.ini
 *.snapshot
 *.snap.bak
 tests/snapshots/
+# Ignore generated fixtures by default, but keep reviewed fixture
+# inputs (e.g. the storage key baseline and WASM test fixture)
+# tracked and discoverable by tests.
 tests/fixtures/
+!tests/fixtures/**/
+!tests/fixtures/**/*.json
+!tests/fixtures/**/*.wasm
+!tests/fixtures/**/*.txt
+!tests/fixtures/**/*.bin
 
 # ============================================================
 # Stellar CLI
