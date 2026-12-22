@@ -185,3 +185,122 @@ mod tests {
         );
     }
 }
+
+mod create_invoice_bps_tests {
+    use super::*;
+
+    #[test]
+    fn create_invoice_exercises_bps_boundary_9999_10000_and_10001() {
+        let env = Env::default();
+        let (contract_id, token_id) = setup(&env);
+        let c = client(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let deadline = offset_timestamp(env.ledger().timestamp(), 1_000);
+        let opts = default_options(&env);
+
+        // Mismatched lengths: 2 recipients, 1 amount -> rejected.
+        let mut recs = Vec::new(&env);
+        recs.push_back(Address::generate(&env));
+        recs.push_back(Address::generate(&env));
+        let mut amts = Vec::new(&env);
+        amts.push_back(500_i128);
+        assert!(c
+            .try_create_invoice(&creator, &recs, &amts, &token_id, &deadline, &opts)
+            .is_err());
+
+        // Matching lengths: 2 recipients, 2 positive amounts -> accepted.
+        amts.push_back(500_i128);
+        let ok = c.try_create_invoice(&creator, &recs, &amts, &token_id, &deadline, &opts);
+        assert!(matches!(ok, Ok(Ok(_))));
+
+        // BPS boundary coverage: 9_999 and 10_000 accepted, 10_001 rejected.
+        let mut bps_recs = Vec::new(&env);
+        bps_recs.push_back(Address::generate(&env));
+        let mut bps_amts = Vec::new(&env);
+        bps_amts.push_back(1_000_i128);
+
+        for valid_bps in [9_999_u32, 10_000_u32] {
+            let mut bps_opts = default_options(&env);
+            bps_opts.min_funding_bps = Some(valid_bps);
+            bps_opts.penalty_bps = Some(valid_bps);
+            bps_opts.insurance_premium_bps = Some(valid_bps);
+            bps_opts.tax_bps = Some(valid_bps);
+            bps_opts.tax_authority = Some(Address::generate(&env));
+            let res = c.try_create_invoice(
+                &creator,
+                &bps_recs,
+                &bps_amts,
+                &token_id,
+                &deadline,
+                &bps_opts,
+            );
+            assert!(
+                matches!(res, Ok(Ok(_))),
+                "bps {} should be accepted at creation",
+                valid_bps
+            );
+        }
+
+        // Out-of-range 10_001 must reach rejection without harness clamping.
+        let mut invalid_opts = default_options(&env);
+        invalid_opts.penalty_bps = Some(10_001_u32);
+        let rejected = c.try_create_invoice(
+            &creator,
+            &bps_recs,
+            &bps_amts,
+            &token_id,
+            &deadline,
+            &invalid_opts,
+        );
+        assert!(rejected.is_err(), "bps 10_001 must be rejected at creation");
+    }
+
+    #[test]
+    fn pay_rejects_invalid_amount_and_preserves_accounting() {
+        let env = Env::default();
+        let (contract_id, token_id) = setup(&env);
+        let c = client(&env, &contract_id);
+        let tk = TokenClient::new(&env, &token_id);
+
+        let creator = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let payer = Address::generate(&env);
+        fund(&env, &token_id, &payer);
+
+        let mut recipients = Vec::new(&env);
+        recipients.push_back(recipient);
+        let mut amounts = Vec::new(&env);
+        amounts.push_back(1_000_i128);
+        let deadline = offset_timestamp(env.ledger().timestamp(), 1_000);
+        let id = c.create_invoice(
+            &creator,
+            &recipients,
+            &amounts,
+            &token_id,
+            &deadline,
+            &default_options(&env),
+        );
+
+        let funded_b = c.get_invoice(&id).funded;
+        let dep_b = c.get_deposit(&id, &payer);
+        let payer_b = tk.balance(&payer);
+        let contract_b = tk.balance(&contract_id);
+
+        // Deterministic invalid amount (0) must fail and leave accounting untouched.
+        let bad = c.try_pay(&payer, &id, &0_i128, &0_u64, &false, &false, &None);
+        assert!(!matches!(bad, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, funded_b);
+        assert_eq!(c.get_deposit(&id, &payer), dep_b);
+        assert_eq!(tk.balance(&payer), payer_b);
+        assert_eq!(tk.balance(&contract_id), contract_b);
+
+        // Valid payment reaches acceptance and updates accounting.
+        let ok = c.try_pay(&payer, &id, &400_i128, &0_u64, &false, &false, &None);
+        assert!(matches!(ok, Ok(Ok(()))));
+        assert_eq!(c.get_invoice(&id).funded, 400);
+        assert_eq!(c.get_deposit(&id, &payer), 400);
+    }
+}
+    }
+}

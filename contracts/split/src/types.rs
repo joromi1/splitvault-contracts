@@ -817,6 +817,9 @@ pub struct InvoiceExt2 {
     /// Issue #188: whether this invoice is under active dispute.
     pub disputed: bool,
     pub admin_frozen: bool,
+    /// Issue #344: Independent reason string for administrative freezes so
+    /// creator pauses (`pause_reason`) and admin freezes never overwrite or clear each other.
+    pub admin_pause_reason: Option<String>,
     pub auction_on_expiry: bool,
     pub auction_end: u64,
     pub bids: Vec<Bid>,
@@ -885,6 +888,7 @@ impl InvoiceExt2 {
             arbiter: None,
             disputed: false,
             admin_frozen: false,
+            admin_pause_reason: None,
             auction_on_expiry: false,
             auction_end: 0,
             bids: Vec::new(env),
@@ -1102,6 +1106,7 @@ pub struct Invoice {
     pub arbiter: Option<Address>,
     pub disputed: bool,
     pub admin_frozen: bool,
+    pub admin_pause_reason: Option<String>,
     pub auction_on_expiry: bool,
     pub auction_end: u64,
     pub bids: Vec<Bid>,
@@ -1237,6 +1242,7 @@ impl Invoice {
                 arbiter: self.arbiter,
                 disputed: self.disputed,
                 admin_frozen: self.admin_frozen,
+                admin_pause_reason: self.admin_pause_reason,
                 auction_on_expiry: self.auction_on_expiry,
                 auction_end: self.auction_end,
                 bids: self.bids,
@@ -1344,6 +1350,7 @@ impl Invoice {
             arbiter: ext2.arbiter,
             disputed: ext2.disputed,
             admin_frozen: ext2.admin_frozen,
+            admin_pause_reason: ext2.admin_pause_reason,
             auction_on_expiry: ext2.auction_on_expiry,
             auction_end: ext2.auction_end,
             bids: ext2.bids,
@@ -1941,6 +1948,24 @@ pub struct PaymentRecord {
     pub invoice_id: u64,
     pub amount: i128,
     pub ledger: u32,
+}
+
+/// Issue #357: Combined view of global cancellation cooldown configuration and a
+/// specific creator's current cooldown expiry state, all expressed in ledger
+/// sequence numbers.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CreatorCooldownStatus {
+    /// Configured global cancellation cooldown duration in ledgers (`0` = disabled).
+    pub cooldown_ledgers: u64,
+    /// Ledger sequence at which this creator's cooldown expires (`0` if never set).
+    pub cooldown_until_ledger: u64,
+    /// Ledger sequence sampled when building this view.
+    pub current_ledger: u64,
+    /// `true` iff `cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger`.
+    pub is_active: bool,
+    /// Remaining ledgers until the creator may create a new invoice (`0` when inactive).
+    pub remaining_ledgers: u64,
 }
 
 #[cfg(test)]
