@@ -140,6 +140,185 @@ pub fn offset_timestamp(now: u64, offset_secs: i64) -> u64 {
     wide.clamp(0, u64::MAX as i128) as u64
 }
 
+/// Issue #286: Shared fuzz input for `fuzz_pay` so checked-in corpus seeds can
+/// be replayed deterministically in CI reachability tests.
+#[derive(Debug, arbitrary::Arbitrary)]
+pub struct PayFuzzInput {
+    pub deadline_offset_secs: i32,
+    pub invoice_id: u64,
+    pub amount: i128,
+    pub nonce: u64,
+    pub auto_convert: bool,
+    pub donate_on_failure: bool,
+    pub reuse_creator_as_payer: bool,
+}
+
+/// Outcome flags returned by [`run_pay_case`] for reachability verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayOutcome {
+    pub invoice_created: bool,
+    pub payment_succeeded: bool,
+}
+
+/// Execute one `fuzz_pay` scenario against a fresh initialized Soroban host.
+pub fn run_pay_case(input: &PayFuzzInput) -> PayOutcome {
+    let env = Env::default();
+    let (contract_id, token_id) = setup(&env);
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1_000_i128);
+
+    let now = env.ledger().timestamp();
+    let deadline = offset_timestamp(now, input.deadline_offset_secs as i64);
+    let options = default_options(&env);
+
+    let seed_id = c
+        .try_create_invoice(&creator, &recipients, &amounts, &token_id, &deadline, &options)
+        .ok()
+        .and_then(|r| r.ok());
+
+    let payer = if input.reuse_creator_as_payer {
+        creator.clone()
+    } else {
+        Address::generate(&env)
+    };
+    fund(&env, &token_id, &payer);
+
+    let invoice_id = match seed_id {
+        Some(id) if input.invoice_id % 2 == 0 => id,
+        _ => input.invoice_id,
+    };
+
+    let pay_res = c.try_pay(
+        &payer,
+        &invoice_id,
+        &input.amount,
+        &input.nonce,
+        &input.auto_convert,
+        &input.donate_on_failure,
+        &None,
+    );
+
+    PayOutcome {
+        invoice_created: seed_id.is_some(),
+        payment_succeeded: matches!(pay_res, Ok(Ok(()))),
+    }
+}
+
+/// Issue #286: Shared fuzz input for `fuzz_release` so checked-in corpus seeds
+/// can be replayed deterministically in CI reachability tests.
+#[derive(Debug, arbitrary::Arbitrary)]
+pub struct ReleaseFuzzInput {
+    pub deadline_offset_secs: i32,
+    pub pay_amount: i64,
+    pub advance_past_deadline: bool,
+    pub invoice_id: u64,
+    pub call_twice: bool,
+}
+
+/// Outcome flags returned by [`run_release_case`] for reachability verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseOutcome {
+    pub invoice_created: bool,
+    pub released: bool,
+}
+
+/// Execute one `fuzz_release` scenario against a fresh initialized Soroban host.
+pub fn run_release_case(input: &ReleaseFuzzInput) -> ReleaseOutcome {
+    use soroban_sdk::testutils::Ledger as _;
+    use split::types::InvoiceStatus;
+
+    let env = Env::default();
+    let (contract_id, token_id) = setup(&env);
+    let c = client(&env, &contract_id);
+
+    let creator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(recipient);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1_000_i128);
+
+    let now = env.ledger().timestamp();
+    let deadline = offset_timestamp(now, input.deadline_offset_secs as i64);
+    let options = default_options(&env);
+
+    let seed_id = c
+        .try_create_invoice(&creator, &recipients, &amounts, &token_id, &deadline, &options)
+        .ok()
+        .and_then(|r| r.ok());
+
+    if let Some(id) = seed_id {
+        if input.pay_amount > 0 {
+            let payer = Address::generate(&env);
+            fund(&env, &token_id, &payer);
+            let _ = c.try_pay(
+                &payer,
+                &id,
+                &(input.pay_amount as i128),
+                &0u64,
+                &false,
+                &false,
+                &None,
+            );
+        }
+    }
+
+    if input.advance_past_deadline {
+        env.ledger().set_timestamp(deadline.saturating_add(1));
+    }
+
+    let invoice_id = match seed_id {
+        Some(id) if input.invoice_id % 2 == 0 => id,
+        _ => input.invoice_id,
+    };
+
+    let _ = c.try_release(&invoice_id);
+    if input.call_twice {
+        let _ = c.try_release(&invoice_id);
+    }
+
+    let released = seed_id
+        .map(|id| c.get_invoice(&id).status == InvoiceStatus::Released)
+        .unwrap_or(false);
+
+    ReleaseOutcome {
+        invoice_created: seed_id.is_some(),
+        released,
+    }
+}
+
+#[cfg(test)]
+mod reachability_tests {
+    use super::*;
+    use arbitrary::{Arbitrary, Unstructured};
+
+    #[test]
+    fn checked_in_pay_seed_reaches_successful_payment() {
+        let raw = include_bytes!("../corpus/fuzz_pay/seed_valid_lifecycle");
+        let mut u = Unstructured::new(raw);
+        let input = PayFuzzInput::arbitrary(&mut u).expect("valid pay seed");
+        let outcome = run_pay_case(&input);
+        assert!(outcome.invoice_created, "pay seed must create invoice");
+        assert!(outcome.payment_succeeded, "pay seed must succeed in pay()");
+    }
+
+    #[test]
+    fn checked_in_release_seed_reaches_released_state() {
+        let raw = include_bytes!("../corpus/fuzz_release/seed_valid_lifecycle");
+        let mut u = Unstructured::new(raw);
+        let input = ReleaseFuzzInput::arbitrary(&mut u).expect("valid release seed");
+        let outcome = run_release_case(&input);
+        assert!(outcome.invoice_created, "release seed must create invoice");
+        assert!(outcome.released, "release seed must reach Released status");
+    }
+}
+
 #[cfg(test)]
 mod pay_accounting_tests {
     use super::*;
@@ -189,5 +368,7 @@ mod pay_accounting_tests {
         assert!(matches!(ok, Ok(Ok(()))));
         assert_eq!(c.get_invoice(&id).funded, 400);
         assert_eq!(c.get_deposit(&id, &payer), 400);
+    }
+}
     }
 }
